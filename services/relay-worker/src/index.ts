@@ -11,7 +11,7 @@
  */
 
 import { generateRoomCode } from "../../relay/src/rooms";
-import { ASSIGNED_CODE_HEADER } from "./room";
+import { ASSIGNED_CODE_HEADER, ROUTED_CODE_HEADER } from "./room";
 
 export { RelayRoom } from "./room";
 
@@ -78,6 +78,7 @@ async function mintRoom(request: Request, env: Env): Promise<Response> {
     const candidate = generateRoomCode();
     const headers = new Headers(request.headers);
     headers.set(ASSIGNED_CODE_HEADER, candidate);
+    headers.set(ROUTED_CODE_HEADER, candidate);
 
     const stub = env.ROOMS.get(env.ROOMS.idFromName(candidate));
     const response = await stub.fetch(
@@ -112,9 +113,10 @@ export default {
       return new Response("Missing or invalid room code", { status: 400 });
     }
 
-    // Cap how fast one address can open rooms/connections. This is the
-    // replacement for the Bun relay's per-IP connection cap; Cloudflare's own
-    // DDoS protection sits in front of it.
+    // Cap how fast one address can open rooms/connections; Cloudflare's own
+    // DDoS protection sits in front of it. Unlike the Bun relay's per-IP cap,
+    // this bounds the rate, not how many sockets stay open — that is bounded
+    // per room instead (see RelayRoom.fetch).
     const ip = request.headers.get("CF-Connecting-IP");
     if (ip) {
       const { success } = await env.CONNECT_LIMITER.limit({ key: ip });
@@ -134,6 +136,7 @@ export default {
     // hand the object a code of its own choosing.
     const headers = new Headers(request.headers);
     headers.delete(ASSIGNED_CODE_HEADER);
+    headers.set(ROUTED_CODE_HEADER, code as string);
     const stub = env.ROOMS.get(env.ROOMS.idFromName(code as string));
     return stub.fetch(new Request(request, { headers }));
   },

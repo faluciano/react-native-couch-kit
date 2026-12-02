@@ -7,6 +7,7 @@
   "scripts": {
     "start": "bun src/server.ts",
     "dev": "bun --watch src/server.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "typecheck": "../../node_modules/.bin/tsc --noEmit"
   }
 }

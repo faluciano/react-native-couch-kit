@@ -25,7 +25,11 @@ export interface DebugStateEntry<S = unknown> {
 export interface DebugPanelData<S = unknown> {
   /** Whether debug mode is active */
   enabled: boolean;
-  /** Log of actions (sent and received) */
+  /**
+   * Log of actions recorded with {@link DebugPanelData.logAction}. Nothing is
+   * captured automatically: call `logAction` where your controller sends (or
+   * receives) actions.
+   */
   actionLog: DebugActionEntry[];
   /** History of state changes */
   stateHistory: DebugStateEntry<S>[];
@@ -40,8 +44,8 @@ export interface DebugPanelData<S = unknown> {
 }
 
 export interface UseDebugPanelOptions<S = unknown> {
-  /** Whether debug capture is active */
-  enabled: boolean;
+  /** Whether debug capture is active. Defaults to `true`. */
+  enabled?: boolean;
   /** Current game state from useGameClient */
   state: S | null;
   /** Connection status from useGameClient */
@@ -54,13 +58,20 @@ export interface UseDebugPanelOptions<S = unknown> {
 
 /**
  * Hook that provides debug panel data for development.
- * Tracks state changes, connection status, and action history.
+ * Tracks state changes and connection status automatically; actions are
+ * recorded only through `logAction`.
  * Designed to be consumed by DebugOverlay or custom debug UI.
+ *
+ * @example
+ * ```tsx
+ * const client = useGameClient({ reducer, initialState });
+ * const debug = useDebugPanel({ ...client, enabled: import.meta.env.DEV });
+ * ```
  */
 export function useDebugPanel<S = unknown>(
   options: UseDebugPanelOptions<S>,
 ): DebugPanelData<S> {
-  const { enabled, state, status, rtt, maxEntries = 50 } = options;
+  const { enabled = true, state, status, rtt, maxEntries = 50 } = options;
   const nextIdRef = useRef(0);
   const prevStateRef = useRef<S | null>(null);
 

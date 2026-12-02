@@ -154,6 +154,76 @@ describe("RelayClientTransport", () => {
     expect(closeCode).toBe(1008);
   });
 
+  test("a per-frame relay ERROR after joining leaves the session open", () => {
+    const relayErrors: string[] = [];
+    const t = new RelayClientTransport({
+      url: "ws://relay",
+      roomId: "R",
+      onRelayError: (code) => relayErrors.push(code),
+    });
+    const ws = MockWebSocket.last();
+    ws.fireOpen();
+    ws.fireMessage(joined());
+
+    let closed = false;
+    let errored = false;
+    t.onclose = () => (closed = true);
+    t.onerror = () => (errored = true);
+
+    for (const code of [
+      RelayErrorCodes.MESSAGE_TOO_LARGE,
+      RelayErrorCodes.MALFORMED,
+      RelayErrorCodes.NOT_IN_ROOM,
+    ]) {
+      ws.fireMessage({ type: RelayMessageTypes.ERROR, code, message: "x" });
+    }
+
+    expect(ws.closed).toBeNull();
+    expect(closed).toBe(false);
+    expect(errored).toBe(false);
+    expect(t.readyState).toBe(TransportReadyState.OPEN);
+    expect(relayErrors).toEqual([
+      "MESSAGE_TOO_LARGE",
+      "MALFORMED",
+      "NOT_IN_ROOM",
+    ]);
+  });
+
+  test("RATE_LIMITED after joining is terminal", () => {
+    const t = new RelayClientTransport({ url: "ws://relay", roomId: "R" });
+    const ws = MockWebSocket.last();
+    ws.fireOpen();
+    ws.fireMessage(joined());
+
+    let close: [number, string | undefined] | null = null;
+    t.onclose = (code, reason) => (close = [code, reason]);
+    ws.fireMessage({
+      type: RelayMessageTypes.ERROR,
+      code: RelayErrorCodes.RATE_LIMITED,
+      message: "slow",
+    });
+    expect(ws.closed).not.toBeNull();
+    ws.fireClose(1008);
+    expect(close).toEqual([1008, "RATE_LIMITED"]);
+  });
+
+  test("ROOM_FULL before joining is terminal", () => {
+    const t = new RelayClientTransport({ url: "ws://relay", roomId: "R" });
+    const ws = MockWebSocket.last();
+    ws.fireOpen();
+
+    let close: [number, string | undefined] | null = null;
+    t.onclose = (code, reason) => (close = [code, reason]);
+    ws.fireMessage({
+      type: RelayMessageTypes.ERROR,
+      code: RelayErrorCodes.ROOM_FULL,
+      message: "full",
+    });
+    expect(ws.closed).not.toBeNull();
+    ws.fireClose(1005);
+    expect(close).toEqual([1008, "ROOM_FULL"]);
+  });
+
   test("an unexpected socket close is reported as recoverable", () => {
     const t = new RelayClientTransport({ url: "ws://relay", roomId: "R" });
     const ws = MockWebSocket.last();

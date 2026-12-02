@@ -53,6 +53,9 @@ for (const pkg of PACKAGES) {
   const json = JSON.parse(originalContent);
 
   let modified = false;
+  // Set instead of exiting inside the try below: process.exit there would skip
+  // the finally that restores package.json, leaving resolved versions behind.
+  let failed = false;
 
   // Helper to replace workspace versions in dependencies
   const replaceWorkspaceDeps = (deps: Record<string, string> | undefined) => {
@@ -97,10 +100,12 @@ for (const pkg of PACKAGES) {
 
     if (result.signal === "SIGTERM") {
       console.error(`   ❌ Publish timed out for @couch-kit/${pkg}`);
-      if (IS_CI) process.exit(1);
+      if (IS_CI) failed = true;
     }
 
-    if (result.status !== 0) {
+    if (failed) {
+      // Timed out in CI: already reported above.
+    } else if (result.status !== 0) {
       const stderr = result.stderr?.toString() ?? "";
 
       if (IS_CI) {
@@ -112,7 +117,7 @@ for (const pkg of PACKAGES) {
           console.error(`   ❌ Failed to publish ${pkg}`);
           if (stderr) console.error(stderr);
           if (result.stdout) console.error(result.stdout.toString());
-          process.exit(1);
+          failed = true;
         }
       } else {
         console.error(`   ❌ Failed to publish ${pkg}`);
@@ -154,7 +159,7 @@ for (const pkg of PACKAGES) {
     }
   } catch (e) {
     console.error(`   ❌ Error publishing ${pkg}:`, e);
-    if (IS_CI) process.exit(1);
+    if (IS_CI) failed = true;
   } finally {
     // 4. Revert changes
     if (modified) {
@@ -162,6 +167,9 @@ for (const pkg of PACKAGES) {
       writeFileSync(pkgPath, originalContent);
     }
   }
+
+  // Fail fast in CI, now that this package's package.json is restored.
+  if (failed) process.exit(1);
 }
 
 console.log("\n✨ All done!");

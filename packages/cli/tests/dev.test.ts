@@ -72,7 +72,11 @@ function projectWithVite(entry: string, exportsField: unknown): string {
     path.join(viteDir, entry),
     `export async function createServer(config) {
        globalThis.__couchKitViteConfig = config;
-       return { listen: async () => {} };
+       const port = globalThis.__couchKitBoundPort ?? config.server.port;
+       return {
+         listen: async () => {},
+         httpServer: { address: () => ({ port }) },
+       };
      }`,
   );
   return root;
@@ -135,6 +139,30 @@ describe("dev command with a project vite", () => {
       expect(config.server).toMatchObject({ port: 5180, host: "0.0.0.0" });
       expect(config.configFile).toBeUndefined();
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("prints the port vite actually bound when the requested one is busy", async () => {
+    const root = projectWithVite("index.js", { ".": "./index.js" });
+    restore[0]();
+    const logs: string[] = [];
+    const logSpy = spyOn(console, "log").mockImplementation((...args) => {
+      logs.push(args.map(String).join(" "));
+    });
+    restore = [() => logSpy.mockRestore()];
+    const globals = globalThis as Record<string, any>;
+    globals.__couchKitBoundPort = 5181;
+    try {
+      process.chdir(root);
+      const { dev } = await import("../src/commands/dev");
+      await dev.parseAsync(["--port", "5180"], { from: "user" });
+
+      const output = logs.join("\n");
+      expect(output).toContain("http://localhost:5181/");
+      expect(output).not.toContain(":5180/");
+    } finally {
+      delete globals.__couchKitBoundPort;
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

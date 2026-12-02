@@ -25,9 +25,9 @@
   },
   "ratelimits": [
     {
-      // Replaces the per-IP connection cap the Bun relay had
-      // (MAX_CONNECTIONS_PER_IP), which was lost in the port to Workers.
-      // Caps new connections per IP; established sockets are unaffected.
+      // Caps how fast one IP can open connections; established sockets are
+      // unaffected. Unlike the Bun relay's MAX_CONNECTIONS_PER_IP this does not
+      // bound how many stay open — RelayRoom caps sockets per room for that.
       "name": "CONNECT_LIMITER",
       "namespace_id": "1001",
       "simple": { "limit": 60, "period": 60 }

@@ -96,7 +96,7 @@ export function describeRelayError(reason: string | null): string | null {
     case RelayErrorCodes.HOST_LEFT:
       return "The host screen closed, so this game has ended.";
     case RelayErrorCodes.RATE_LIMITED:
-      return "Too many messages — slow down and try again.";
+      return "Too many messages, so the relay disconnected. Rejoin to keep playing.";
     case RelayErrorCodes.ROOM_EXISTS:
       return "That room is already hosted by another screen.";
     case RelayErrorCodes.SERVER_BUSY:

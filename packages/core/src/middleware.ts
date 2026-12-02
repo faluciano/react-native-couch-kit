@@ -51,6 +51,11 @@ export type Middleware<
  * broken middleware never tears down the entire dispatch chain. If the middleware
  * already called `next` before throwing, the error boundary returns the current
  * state instead of re-dispatching to prevent double-dispatch.
+ *
+ * Errors thrown further down the chain — by the reducer, or by an inner
+ * middleware's own `next` — are not the middleware's fault and propagate to the
+ * caller unchanged, so a failing reducer is reported as such (the runtime turns
+ * it into `ACTION_FAILED` and `onError`) rather than logged and swallowed.
  */
 export function applyMiddleware<S extends IGameState, A extends IAction>(
   ...middlewares: Middleware<S, A>[]
@@ -82,14 +87,25 @@ export function applyMiddleware<S extends IGameState, A extends IAction>(
       return (next: MiddlewareDispatch<S, A>): MiddlewareDispatch<S, A> => {
         return (action: A | InternalAction<S>): S => {
           let nextCalled = false;
+          let downstreamThrew = false;
+          let downstreamError: unknown;
           const safeNext: MiddlewareDispatch<S, A> = (a) => {
             nextCalled = true;
-            return next(a);
+            try {
+              return next(a);
+            } catch (error) {
+              downstreamThrew = true;
+              downstreamError = error;
+              throw error;
+            }
           };
           const safeHandler = layer(safeNext);
           try {
             return safeHandler(action);
           } catch (error) {
+            // Raised below this layer and let through by the middleware: not
+            // this middleware's failure, so it must not be swallowed here.
+            if (downstreamThrew && error === downstreamError) throw error;
             console.error(
               `[couch-kit] Middleware ${index} threw on action "${action.type}":`,
               error,

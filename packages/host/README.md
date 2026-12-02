@@ -10,7 +10,6 @@ The server-side library for React Native TV applications. This package turns you
   - **Port 8080:** Static File Server (serves the web controller).
   - **Port 8082:** WebSocket Game Server (handles real-time logic).
 - **Session Recovery:** Tracks user secrets to support reconnection (handling page refreshes).
-- **Large Message Support:** Capable of sending game states larger than 64KB (64-bit frame lengths).
 - **Smart Network Discovery:** Uses the device IPv4 address for LAN URLs.
 - **Game Loop:** Manages the canonical `IGameState` using a reducer.
 - **Dev Mode:** Supports hot-reloading the web controller during development.
@@ -41,7 +40,7 @@ bun add react-native-nitro-modules@~0.35.0
 | `react-native`               | `>= 0.72.0`     |
 | `react-native-nitro-modules` | `~0.35.0`       |
 | `expo`                       | `>= 51.0.0`     |
-| `expo-file-system`           | `>= 19.0.0`    |
+| `expo-file-system`           | `>= 19.0.0`     |
 | `expo-network`               | `>= 7.0.0`      |
 
 > **New Architecture:** This package supports React Native's New Architecture (Fabric/TurboModules) via React Native 0.83+.
@@ -55,7 +54,7 @@ Config:
 - `initialState`: initial host state
 - `reducer`: `(state, action) => state` (shared reducer)
 - `port?`: HTTP static server port (default `8080`)
-- `wsPort?`: WebSocket game server port (default `8082`)
+- `wsPort?`: WebSocket game server port (default: HTTP `port` + 2, i.e. `8082`)
 - `staticDir?`: absolute path to the directory of static files to serve. **Required on Android** — APK assets live inside a zip archive and cannot be served directly, so use this to point to a writable filesystem path where you've extracted the `www/` assets at runtime. On iOS, defaults to the bundle directory + `/www`.
 - `devMode?`: if true, do not start the TV static file server; instead point phones at `devServerUrl`
 - `devServerUrl?`: URL of your laptop dev server (e.g. `http://192.168.1.50:5173`)
@@ -80,7 +79,7 @@ On Android, assets live inside the APK and cannot be served directly. This hook 
 
 ```tsx
 import { useExtractAssets } from "@couch-kit/host";
-import manifest from "./www/manifest.json";
+import manifest from "./www/www-manifest.json";
 
 function App() {
   const { staticDir, loading, error } = useExtractAssets(manifest);
@@ -136,7 +135,7 @@ export default function App() {
         reducer: gameReducer,
         initialState: initialState,
         port: 8080, // Optional: HTTP port (default 8080)
-        wsPort: 8082, // Optional: WebSocket port (default 8082)
+        wsPort: 8082, // Optional: WebSocket port (default: port + 2)
         debug: true, // Optional: Enable detailed logs
       }}
     >
@@ -222,8 +221,13 @@ import type { GameAction } from "./shared/gameLogic";
 
 function GameScreen() {
   const { state, dispatch } = useGameHost();
-  const { isRecording, recordedCount, startRecording, stopRecording, recordAction } =
-    useActionRecorder();
+  const {
+    isRecording,
+    recordedCount,
+    startRecording,
+    stopRecording,
+    recordAction,
+  } = useActionRecorder();
 
   // Recording is not automatic: call recordAction for each action you dispatch.
   const dispatchAndRecord = (action: GameAction) => {
@@ -241,8 +245,14 @@ function GameScreen() {
   return (
     <View>
       <Text>Actions recorded: {recordedCount}</Text>
-      <Button title={isRecording ? "Stop" : "Record"} onPress={isRecording ? handleStop : handleStartRecording} />
-      <Button title="Reset" onPress={() => dispatchAndRecord({ type: "RESET" })} />
+      <Button
+        title={isRecording ? "Stop" : "Record"}
+        onPress={isRecording ? handleStop : handleStartRecording}
+      />
+      <Button
+        title="Reset"
+        onPress={() => dispatchAndRecord({ type: "RESET" })}
+      />
     </View>
   );
 }

@@ -1,0 +1,9 @@
+{
+  // The tests run under Bun, not workerd, so they are checked against Bun's
+  // types rather than the Worker's.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["."]
+}

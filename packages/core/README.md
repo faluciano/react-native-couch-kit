@@ -147,6 +147,8 @@ interface IGameState {
 
 Base interface for game actions. Your actions must extend this (at minimum, include a `type` field).
 
+On actions from players, the host sets `playerId` (the sender) and `timestamp` (the host's `Date.now()` when it received the action), overwriting anything the client sent, so both can be trusted.
+
 ```typescript
 interface IAction {
   type: string;

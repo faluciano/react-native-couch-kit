@@ -16,6 +16,15 @@ import { join } from "node:path";
 /** An origin on the allowlist in `wrangler.jsonc`. */
 const ORIGIN = "http://localhost:5173";
 
+/**
+ * Small enough to reach in a test. Production leaves both unset (see
+ * `RoomEnv` in room.ts) and runs on the defaults.
+ */
+const MAX_SOCKETS_PER_ROOM = 6;
+const RESUME_BACKSTOP_MS = 2_000;
+/** The relay core's `hostResumeGraceMs`. */
+const HOST_RESUME_GRACE_MS = 30_000;
+
 const port = 20_000 + Math.floor(Math.random() * 20_000);
 const http = `http://127.0.0.1:${port}`;
 const ws = `ws://127.0.0.1:${port}`;
@@ -39,6 +48,10 @@ async function start(): Promise<void> {
       "0",
       "--persist-to",
       stateDir,
+      "--var",
+      `MAX_SOCKETS_PER_ROOM:${MAX_SOCKETS_PER_ROOM}`,
+      "--var",
+      `RESUME_BACKSTOP_MS:${RESUME_BACKSTOP_MS}`,
     ],
     {
       cwd: join(import.meta.dir, ".."),
@@ -277,6 +290,45 @@ describe("a room", () => {
   });
 });
 
+describe("a room's limits", () => {
+  test("refuses sockets beyond its capacity", async () => {
+    const { peer: display } = await host("CAP");
+    const extra: Peer[] = [];
+    for (let i = 1; i < MAX_SOCKETS_PER_ROOM; i++) {
+      extra.push(await Peer.open("/r/CAP"));
+    }
+    await expect(Peer.open("/r/CAP")).rejects.toThrow();
+    await Promise.all(extra.map((peer) => peer.leave()));
+    await display.leave();
+  });
+
+  test("refuses a CREATE_ROOM for a code other than the address", async () => {
+    const peer = await Peer.open("/r/HERE");
+    peer.send({ type: "CREATE_ROOM", roomId: "THERE" });
+    expect(await peer.next()).toMatchObject({
+      type: "ERROR",
+      code: "MALFORMED",
+    });
+    expect(await peer.closed).toBe(1008);
+
+    // Nothing was opened under either code.
+    const { peer: display } = await host("HERE");
+    await display.leave();
+  });
+
+  test("answers a JOIN_ROOM for another code as an unknown room", async () => {
+    const { peer: display } = await host("REAL");
+    const phone = await Peer.open("/r/DECOY");
+    phone.send({ type: "JOIN_ROOM", roomId: "REAL" });
+    expect(await phone.next()).toMatchObject({
+      type: "ERROR",
+      code: "ROOM_NOT_FOUND",
+    });
+    expect(await phone.closed).toBe(1008);
+    await display.leave();
+  });
+});
+
 describe("a display that drops", () => {
   test("takes its room back with the resume token, phones still in it", async () => {
     const first = await host("RESUME");
@@ -345,6 +397,9 @@ describe("after the relay loses its memory", () => {
     waiting.peer.drop();
     await waiting.peer.closed;
 
+    // Still connected when the relay goes: no close event will ever say so.
+    const live = await host("LIVE");
+
     const ended = await host("GONE");
     await ended.peer.leave();
     // The display's socket closes before the room has finished cleaning up
@@ -378,7 +433,24 @@ describe("after the relay loses its memory", () => {
       code: "ROOM_NOT_FOUND",
     });
     await ghost.leave();
-  }, 90_000);
+
+    // Nobody touches LIVE after the restart. Its backstop alarm still wakes
+    // it, which starts the grace period, which then ends the room. Without the
+    // backstop, the token below would still resume it: the probe itself would
+    // be the first thing to wake the object.
+    await Bun.sleep(RESUME_BACKSTOP_MS + HOST_RESUME_GRACE_MS + 3_000);
+    const late = await Peer.open("/r/LIVE");
+    late.send({
+      type: "CREATE_ROOM",
+      roomId: "LIVE",
+      resumeToken: live.token,
+    });
+    expect(await late.next()).toMatchObject({
+      type: "ERROR",
+      code: "ROOM_NOT_FOUND",
+    });
+    await late.leave();
+  }, 150_000);
 });
 
 // Very last: this spends the whole connection budget of the address the tests

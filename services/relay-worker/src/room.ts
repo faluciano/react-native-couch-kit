@@ -15,7 +15,13 @@
  */
 
 import {
+  DEFAULT_LIMITS,
+  MAX_MESSAGE_BYTES,
+  RELAY_CLOSE_POLICY,
+  RelayErrorCodes,
+  RelayMessageTypes,
   RelayRooms,
+  normalizeRoomId,
   type RelayConnection,
   type RoomResumeState,
 } from "../../relay/src/rooms";
@@ -30,6 +36,47 @@ const RESUME_STATE_KEY = "resume";
  */
 export const ASSIGNED_CODE_HEADER = "X-Assigned-Room";
 
+/**
+ * Header carrying the code a socket was routed by — `/r/CODE`, or the code
+ * claimed for it on `/new`. Set by the router only (it drops any copy a client
+ * sends), so the object knows which room it is, and can refuse a CREATE_ROOM or
+ * JOIN_ROOM that names another one.
+ */
+export const ROUTED_CODE_HEADER = "X-Routed-Room";
+
+/**
+ * Sockets one room accepts beyond a full house (16 players and a display).
+ * Room for phones whose dead sockets have not been noticed yet, and for a
+ * display resuming while its old socket lingers — but bounded, so one address
+ * cannot park thousands of idle sockets in a live room's single thread.
+ */
+const SOCKET_SLACK = 16;
+const DEFAULT_MAX_SOCKETS = DEFAULT_LIMITS.maxPlayersPerRoom + 1 + SOCKET_SLACK;
+
+/**
+ * How long a room with stored resume state but no reason to wake may sit
+ * before an alarm checks on it. A restart (a deploy, a runtime move) drops a
+ * connected display's socket without any close event, so nothing would ever
+ * start its grace period: the stored state, and the code, would stay taken
+ * forever. The backstop wakes the object, whose restore notices the display is
+ * gone and starts the grace period; a room still in use just re-arms it.
+ */
+const DEFAULT_BACKSTOP_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Optional overrides, for tests: wrangler.jsonc sets neither, so production
+ * runs on the defaults above.
+ */
+interface RoomEnv {
+  MAX_SOCKETS_PER_ROOM?: string;
+  RESUME_BACKSTOP_MS?: string;
+}
+
+function positiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 /** Per-socket state that must outlive hibernation. */
 interface Attachment {
   peerId: string;
@@ -42,6 +89,8 @@ interface Attachment {
    * nothing to clean up.
    */
   assignedCode?: string;
+  /** See {@link ROUTED_CODE_HEADER}. */
+  routedCode?: string;
 }
 
 export class RelayRoom implements DurableObject {
@@ -52,6 +101,10 @@ export class RelayRoom implements DurableObject {
   private persisted: string | null | undefined;
   /** When the expiry alarm is set for, to skip redundant sets. */
   private alarmAt: number | null | undefined;
+  /** Whether {@link RelayRoom.alarmAt} is the backstop, not a grace expiry. */
+  private alarmIsBackstop = false;
+  private readonly maxSockets: number;
+  private readonly backstopMs: number;
   /**
    * Pending while a display is away. A scheduled callback cannot survive
    * hibernation, so its mere existence keeps this object in memory — which is
@@ -62,8 +115,14 @@ export class RelayRoom implements DurableObject {
 
   constructor(
     private readonly ctx: DurableObjectState,
-    private readonly env: unknown,
-  ) {}
+    env: RoomEnv,
+  ) {
+    this.maxSockets = positiveInt(
+      env.MAX_SOCKETS_PER_ROOM,
+      DEFAULT_MAX_SOCKETS,
+    );
+    this.backstopMs = positiveInt(env.RESUME_BACKSTOP_MS, DEFAULT_BACKSTOP_MS);
+  }
 
   /**
    * Routing table for this room, rebuilt from the live sockets on first use
@@ -115,7 +174,9 @@ export class RelayRoom implements DurableObject {
    * the room: persists its resume state (or wipes storage once the room is over),
    * and points the alarm at the moment a display that dropped runs out of time
    * to come back. An alarm, unlike a timer, fires even if this object
-   * hibernates in the meantime.
+   * hibernates in the meantime. While resume state is stored and no display is
+   * away, the alarm is the far-off backstop instead (see
+   * {@link DEFAULT_BACKSTOP_MS}).
    */
   private async sync(): Promise<void> {
     const core = this.rooms();
@@ -134,22 +195,36 @@ export class RelayRoom implements DurableObject {
     }
 
     const expiry = core.nextExpiryAt();
-    if (expiry !== this.alarmAt) {
+    let target: number | null;
+    if (expiry !== null) target = expiry;
+    else if (serialized === null) target = null;
+    // An armed backstop is left alone, so activity does not cost a storage
+    // write per message.
+    else if (this.alarmIsBackstop && typeof this.alarmAt === "number")
+      target = this.alarmAt;
+    else target = Date.now() + this.backstopMs;
+    this.alarmIsBackstop = expiry === null && target !== null;
+
+    if (target !== this.alarmAt) {
       if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
       this.expiryTimer = null;
-      if (expiry === null) {
+      this.alarmAt = target;
+      if (target === null) {
         await this.ctx.storage.deleteAlarm();
       } else {
-        await this.ctx.storage.setAlarm(expiry);
-        this.expiryTimer = setTimeout(
-          () => {
-            this.expiryTimer = null;
-            void this.alarm();
-          },
-          Math.max(0, expiry - Date.now()),
-        );
+        await this.ctx.storage.setAlarm(target);
+        // Only a grace expiry gets a timer: it keeps this object in memory,
+        // which the backstop must not do to an idle room.
+        if (expiry !== null) {
+          this.expiryTimer = setTimeout(
+            () => {
+              this.expiryTimer = null;
+              void this.alarm();
+            },
+            Math.max(0, expiry - Date.now()),
+          );
+        }
       }
-      this.alarmAt = expiry;
     }
   }
 
@@ -158,6 +233,7 @@ export class RelayRoom implements DurableObject {
     // a harmless no-op, or gets rescheduled by sync() if the room is still
     // waiting.
     this.alarmAt = undefined;
+    this.alarmIsBackstop = false;
     this.rooms().expireAbandonedRooms();
     await this.sync();
   }
@@ -230,6 +306,14 @@ export class RelayRoom implements DurableObject {
       return new Response("Room code taken", { status: 409 });
     }
 
+    // Sockets are accepted before they say anything, so without a cap one
+    // address could keep opening them into a live room (each one costs this
+    // single-threaded object a NOT_IN_ROOM reply per message it sends).
+    if (this.ctx.getWebSockets().length >= this.maxSockets) {
+      return new Response("Room is at capacity", { status: 503 });
+    }
+    const routedCode = request.headers.get(ROUTED_CODE_HEADER);
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
@@ -239,6 +323,7 @@ export class RelayRoom implements DurableObject {
     server.serializeAttachment({
       peerId: crypto.randomUUID(),
       ...(assignedCode !== null ? { assignedCode } : {}),
+      ...(routedCode !== null ? { routedCode } : {}),
     } satisfies Attachment);
 
     return new Response(null, { status: 101, webSocket: client });
@@ -253,6 +338,11 @@ export class RelayRoom implements DurableObject {
 
     const raw =
       typeof message === "string" ? message : new TextDecoder().decode(message);
+
+    // Before a socket is in a room, it may only name the room it was routed
+    // to. Otherwise `/r/AAA` with CREATE_ROOM {roomId: "ZZZ"} would open a room
+    // inside AAA's object that no phone could ever reach.
+    if (!att.roomId && this.namesAnotherRoom(ws, att, raw)) return;
 
     const core = this.rooms();
     const close = core.handleMessage(this.connection(ws, att.peerId), raw);
@@ -275,6 +365,47 @@ export class RelayRoom implements DurableObject {
     // open would keep the object alive for a room that does not exist.
     if (close) ws.close(close.code, close.reason);
     await this.sync();
+  }
+
+  /**
+   * Refuses (and closes) a CREATE_ROOM or JOIN_ROOM naming a code other than
+   * the one this socket was routed by. Terminal, like a wrong code: no later
+   * message on this socket can fix it, and closing it is what keeps the check
+   * from being a way around the core's rate limit.
+   */
+  private namesAnotherRoom(
+    ws: WebSocket,
+    att: Attachment,
+    raw: string,
+  ): boolean {
+    if (!att.routedCode || raw.length > MAX_MESSAGE_BYTES) return false;
+    let msg: unknown;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (typeof msg !== "object" || msg === null) return false;
+    const { type, roomId } = msg as { type?: unknown; roomId?: unknown };
+    if (
+      (type !== RelayMessageTypes.CREATE_ROOM &&
+        type !== RelayMessageTypes.JOIN_ROOM) ||
+      typeof roomId !== "string" ||
+      roomId === "" ||
+      normalizeRoomId(roomId) === att.routedCode
+    ) {
+      return false;
+    }
+
+    const conn = this.connection(ws, att.peerId);
+    // A join gets the same answer as any unknown code, so it reveals nothing.
+    const [code, message] =
+      type === RelayMessageTypes.JOIN_ROOM
+        ? [RelayErrorCodes.ROOM_NOT_FOUND, "Room not found"]
+        : [RelayErrorCodes.MALFORMED, "Room code does not match the address"];
+    conn.send(JSON.stringify({ type: RelayMessageTypes.ERROR, code, message }));
+    conn.close?.(RELAY_CLOSE_POLICY, message);
+    return true;
   }
 
   async webSocketClose(

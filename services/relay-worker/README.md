@@ -6,12 +6,12 @@ It shares its routing core (`../relay/src/rooms.ts`) with the Bun reference
 server, so both speak an identical wire protocol. This deployment differs only
 in how rooms are hosted:
 
-| | Bun relay (`../relay`) | This Worker |
-| --- | --- | --- |
-| Rooms | all in one process | one Durable Object each |
-| Replicas | exactly 1, forever | not a concept |
-| Deploy | restarts the process, drops live games | rolls out per script version |
-| Idle cost | a container sitting there | none — objects hibernate |
+|           | Bun relay (`../relay`)                | This Worker                                                                                   |
+| --------- | ------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Rooms     | all in one process                    | one Durable Object each                                                                       |
+| Replicas  | exactly 1, forever                    | not a concept                                                                                 |
+| Deploy    | restarts the process, ends every room | drops sockets; rooms keep their resume state and displays resume within the 30 s grace window |
+| Idle cost | a container sitting there             | none — objects hibernate                                                                      |
 
 Hibernation is safe here because the relay holds no game state: the browser
 display owns the game. A room object only knows who is in it, and that is
@@ -20,9 +20,32 @@ rebuilt from the sockets themselves on wake (`RelayRooms.restore`).
 ## Room addressing
 
 Clients connect to `wss://<host>/r/<ROOM>`. The room has to be in the URL
-because a Durable Object must be addressed *before* any frame is read — the
+because a Durable Object must be addressed _before_ any frame is read — the
 `CREATE_ROOM` / `JOIN_ROOM` handshake still follows, unchanged, so the Bun relay
-(which ignores the path) accepts the same clients.
+(which ignores the path) accepts the same clients. A `CREATE_ROOM` or
+`JOIN_ROOM` that names a different code than the URL is refused and the socket
+closed (`1008`).
+
+A display opening a new room connects to `wss://<host>/new` and sends
+`CREATE_ROOM` with no code. The router picks a candidate code and offers it to
+the object that would own it; an object already hosting a room refuses (`409`)
+and the router tries another, up to five times. The display learns its code from
+`ROOM_CREATED`.
+
+## Limits
+
+On top of the shared core's limits (see `../relay/README.md`):
+
+| Limit                         | Default                                            | On breach        |
+| ----------------------------- | -------------------------------------------------- | ---------------- |
+| New connections / IP / minute | 60 (`ratelimits` in `wrangler.jsonc`)              | `429` on upgrade |
+| Sockets per room              | 33 (16 players + display + slack for dead sockets) | `503` on upgrade |
+
+The connection limit bounds the rate, not how many sockets stay open — that is
+what the per-room cap is for. A room whose display was still connected when the
+runtime restarted is cleaned up by a backstop alarm (12 h), which starts its
+grace period; otherwise nothing would ever wake it, and its code would stay
+taken.
 
 Room codes are case-insensitive; `RelayRooms` canonicalises them.
 
@@ -43,7 +66,8 @@ bun test
 
 The routing rules are tested with the shared core, in `../relay/tests`. The
 tests here cover what only this deployment has — the router, one Durable Object
-per room, resuming a room, and what a room leaves in storage — by starting
+per room, the per-room limits, resuming a room, and what a room leaves in
+storage — by starting
 `wrangler dev --local` and talking to it over real WebSockets. They restart it
 partway through, because losing memory is the only way to see what was really
 persisted.
@@ -56,8 +80,8 @@ GitHub App. There is **no API token and no deploy secret in GitHub** — nothing
 long-lived to leak or rotate, and no credential in CI at all.
 
 CI still gates quality: the `relay` job in `.github/workflows/ci.yml` runs the
-routing-core tests, typechecks the Worker, and runs the Worker's own tests on
-every PR.
+routing-core tests, typechecks both relays (and their tests), and runs the
+Worker's own tests on every PR.
 
 ### One-time setup
 

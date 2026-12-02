@@ -27,7 +27,9 @@ export interface IGameState {
  * Base interface for game actions. All custom actions must extend this.
  *
  * The `type` field is required; `payload`, `playerId`, and `timestamp` are optional
- * and can be used by game-specific logic.
+ * and can be used by game-specific logic. On actions from players the host
+ * sets `playerId` (the sender) and `timestamp` (host clock, ms), overwriting
+ * whatever the client sent.
  */
 export interface IAction {
   type: string;

@@ -208,6 +208,9 @@ describe("simulate bots", () => {
     const onSpy = spyOn(process, "on").mockImplementation(
       (() => process) as typeof process.on,
     );
+    const exitSpy = spyOn(process, "exit").mockImplementation(
+      (() => undefined) as typeof process.exit,
+    );
 
     // Reserve a port, then free it so nothing is listening there.
     const probe = Bun.serve({ port: 0, fetch: () => new Response() });
@@ -226,8 +229,31 @@ describe("simulate bots", () => {
         await Bun.sleep(20);
       }
       expect(errors.some((e) => e.startsWith("[Bot 0] Error:"))).toBe(true);
+
+      // Every bot is gone and none ever connected: exit with a failure
+      // instead of idling forever.
+      const exitDeadline = Date.now() + 5_000;
+      while (Date.now() < exitDeadline && exitSpy.mock.calls.length === 0) {
+        await Bun.sleep(20);
+      }
+      expect(exitSpy).toHaveBeenCalledWith(1);
     } finally {
-      for (const spy of [logSpy, errSpy, resumeSpy, onSpy]) spy.mockRestore();
+      for (const spy of [logSpy, errSpy, resumeSpy, onSpy, exitSpy]) {
+        spy.mockRestore();
+      }
     }
+  });
+});
+
+describe("simulate argument validation", () => {
+  test.each([
+    ["--count", "abc"],
+    ["--count", "-2"],
+    ["--interval", "abc"],
+    ["--interval", "1.5"],
+  ])("rejects %s %s", (flag, value) => {
+    const { exitCode, stderr } = runCli(["simulate", flag, value]);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain(`${flag} must be a whole number`);
   });
 });

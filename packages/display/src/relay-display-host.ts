@@ -138,6 +138,13 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
   private currentStatus: RelayDisplayStatus = "connecting";
   /** Whether frames can be written; a socket still connecting throws on send. */
   private socketOpen = false;
+  /**
+   * The current socket is taking the room back and the relay has not yet
+   * confirmed with `ROOM_RESUMED`. Game frames sent before that are refused
+   * (`NOT_IN_ROOM`) and count against the display's rate limit; the state
+   * they carried is re-sent once the room is back.
+   */
+  private resuming = false;
   private stopped = false;
   /** The room's resume credential, from `ROOM_CREATED`. */
   private resumeToken: string | null = null;
@@ -231,6 +238,7 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
    */
   private connect(): void {
     const resumeToken = this.resumeToken;
+    this.resuming = resumeToken !== null;
     const ws = new WebSocket(
       relayRoomUrl(this.url, this.assignedRoomId ?? undefined),
     );
@@ -262,14 +270,10 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
       this.handleRelayMessage(msg);
     };
 
-    ws.onerror = (event) => {
-      // A failed reconnect attempt is expected while the network is down; its
-      // close event decides what happens next.
-      if (ws !== this.ws || this.currentStatus === "reconnecting") return;
-      this.runtime.handleError(
-        event instanceof Error ? event : new Error("Relay socket error"),
-      );
-    };
+    // Not reported: a socket error is always followed by its close event,
+    // which decides what it means — a drop the room can be resumed from, or
+    // the end of the room (reported once, by endRoom, with the close code).
+    ws.onerror = () => {};
 
     ws.onclose = (event: CloseEvent) => {
       if (ws !== this.ws) return;
@@ -356,6 +360,7 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
   private endRoom(reason: string): void {
     this.clearReconnectTimer();
     this.resumeToken = null;
+    this.resuming = false;
     this.awaySince = null;
     for (const peerId of this.peers) {
       this.runtime.handleDisconnect(peerId);
@@ -385,6 +390,7 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
     }
     this.awaySince = null;
     this.reconnectAttempts = 0;
+    this.resuming = false;
     this.setStatus("open");
     this.runtime.resendState();
   }
@@ -404,7 +410,7 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
    * messages; being dropped costs the game.
    */
   private sendMultiEnvelope(entries: readonly AddressedMessage[]): void {
-    if (!this.socketOpen) return;
+    if (!this.socketOpen || this.resuming) return;
 
     const payloads: Record<string, string> = {};
     for (const { connectionId, message } of entries) {
@@ -429,8 +435,9 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
 
   private sendEnvelope(message: HostMessage, to?: string): void {
     // Nothing to write to yet (or any more): a socket that is still connecting
-    // throws on send, and the runtime may broadcast before it opens.
-    if (!this.socketOpen) return;
+    // throws on send, and the runtime may broadcast before it opens. Nor while
+    // the room is being taken back (see `resuming`).
+    if (!this.socketOpen || this.resuming) return;
     // A room broadcast with nobody in it is a frame the relay bills and
     // rate-limits for no reader. A phone that joins later gets the whole state
     // in its WELCOME.
@@ -484,6 +491,7 @@ export class RelayDisplayHost<S extends IGameState, A extends IAction> {
         // the caller supplied one.
         this.assignedRoomId = msg.roomId;
         this.resumeToken = msg.resumeToken ?? null;
+        this.resuming = false;
         this.setStatus("open");
         this.onRoomCode?.(msg.roomId);
         break;

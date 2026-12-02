@@ -22,7 +22,7 @@ bunx couch-kit init web-controller
 
 ### `bundle`
 
-Builds the web controller and copies the assets into your Android project's `assets/www` folder, along with a `manifest.json` listing all files. This manifest is used by `useExtractAssets()` on the host to extract assets at runtime.
+Builds the web controller and copies the assets into your Android project's `assets/www` folder, along with a `www-manifest.json` listing all files. This manifest is used by `useExtractAssets()` on the host to extract assets at runtime.
 
 ```bash
 # Default (looks for ./web-controller and copies to android/app/src/main/assets/www)
@@ -30,13 +30,18 @@ bunx couch-kit bundle
 
 # Custom paths
 bunx couch-kit bundle --source ./my-web-app --output ./android/app/src/main/assets/www
+
+# Also write the manifest into your app source, for a plain import
+bunx couch-kit bundle --manifest ./src/www-manifest.json
 ```
+
+Before copying, `bundle` clears the output directory. It refuses to clear a non-empty directory that has no `www-manifest.json` (so it never wipes a folder it did not create); pass `--force` to clear it anyway.
 
 Output structure:
 
 ```
 android/app/src/main/assets/www/
-├── manifest.json       ← import this in your host app
+├── www-manifest.json   ← import this in your host app
 ├── index.html
 ├── assets/
 │   └── ...
@@ -77,6 +82,12 @@ The reducer module must export a `default` or a named `reducer` function. If you
 ```ts
 // shared/reducer.ts (or any entry point for replay)
 export { gameReducer as default } from "./types";
+```
+
+The CLI runs on Node, whose ESM loader requires file extensions in imports (`"./types.ts"`, not `"./types"`). A TypeScript reducer written for a bundler usually omits them, so run `replay` under Bun instead, which resolves them:
+
+```bash
+bunx --bun couch-kit replay ./session.json ./shared/reducer.ts
 ```
 
 ### `dev`

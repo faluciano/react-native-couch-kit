@@ -8,14 +8,30 @@ export const simulateCommand = new Command("simulate")
   .option("-u, --url <url>", "WebSocket URL of host", DEFAULT_SIMULATE_URL)
   .option("-i, --interval <ms>", "Action interval in ms", "1000")
   .action(async (options) => {
-    const count = parseInt(options.count);
+    const count = parseWholeNumber(options.count);
     const url = options.url;
-    const interval = parseInt(options.interval);
+    const interval = parseWholeNumber(options.interval);
+    if (count === null) {
+      console.error(
+        `Error: --count must be a whole number, got "${options.count}"`,
+      );
+      process.exit(1);
+      return;
+    }
+    if (interval === null) {
+      console.error(
+        `Error: --interval must be a whole number of milliseconds, got "${options.interval}"`,
+      );
+      process.exit(1);
+      return;
+    }
 
     console.log(`Spawning ${count} bots connecting to ${url}...`);
 
     const bots: WebSocket[] = [];
     const intervals: ReturnType<typeof setInterval>[] = [];
+    let closed = 0;
+    let everConnected = false;
 
     for (let i = 0; i < count; i++) {
       const secret = generateId();
@@ -23,6 +39,7 @@ export const simulateCommand = new Command("simulate")
 
       ws.addEventListener("open", () => {
         console.log(`[Bot ${i}] Connected`);
+        everConnected = true;
 
         // Join
         ws.send(
@@ -67,6 +84,12 @@ export const simulateCommand = new Command("simulate")
 
       ws.addEventListener("close", () => {
         console.log(`[Bot ${i}] Disconnected`);
+        // Once every bot is gone there is nothing left to simulate: exit
+        // instead of idling forever (failing if none ever connected).
+        if (++closed === count) {
+          intervals.forEach((id) => clearInterval(id));
+          process.exit(everConnected ? 0 : 1);
+        }
       });
 
       ws.addEventListener("error", (e) => {
@@ -78,9 +101,6 @@ export const simulateCommand = new Command("simulate")
       await new Promise((r) => setTimeout(r, 100));
     }
 
-    // Keep process alive
-    process.stdin.resume();
-
     process.on("SIGINT", () => {
       console.log("\nStopping bots...");
       intervals.forEach((id) => clearInterval(id));
@@ -88,3 +108,9 @@ export const simulateCommand = new Command("simulate")
       process.exit();
     });
   });
+
+/** A non-negative integer from a CLI string, or `null` if it is not one. */
+function parseWholeNumber(value: string): number | null {
+  if (!/^\d+$/.test(String(value).trim())) return null;
+  return Number(value);
+}

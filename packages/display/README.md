@@ -32,16 +32,17 @@ import { gameReducer, initialState } from "./shared"; // shared with the control
 
 const display = new RelayDisplayHost({
   url: "wss://your-relay.example.com", // YOUR relay — see note below
-  roomId: "ABCD",
   reducer: gameReducer,
   initialState,
+  // The relay picks the room code; show it (or a join QR) once it arrives.
+  onRoomCode: (code) => showJoinCode(code),
 });
 
 // Render whenever authoritative state changes.
 display.subscribe(() => render(display.getState()));
 ```
 
-Phones connect to the same room with the client's relay transport:
+Phones connect to that room with the client's relay transport:
 
 ```ts
 import { createRelayTransport } from "@couch-kit/client";
@@ -51,7 +52,7 @@ useGameClient({
   initialState,
   createTransport: createRelayTransport({
     url: "wss://your-relay.example.com",
-    roomId: "ABCD",
+    roomId: code, // e.g. read from the join URL's ?room=
   }),
 });
 ```
@@ -62,16 +63,16 @@ useGameClient({
 `GameHostRuntimeConfig` (`reducer`, `initialState`, and the usual runtime knobs)
 plus the relay coordinates:
 
-| Option      | Description                                    |
-| ----------- | ---------------------------------------------- |
-| `url`       | WebSocket URL of **your** relay server         |
-| `roomId`    | Room code phones use to reach this display     |
-| `reducer`   | The shared game reducer                        |
-| `initialState` | The shared initial state                    |
-
-| `onStatusChange` | Called when the relay connection changes: `connecting` → `open`, then `reconnecting` ↔ `open` across drops, and `closed` at the end |
-| `resume`    | Take the room back after a dropped connection (default `true`). `false` ends the room on any drop |
-| `onError`   | Receives runtime and relay errors; relay errors are `RelayError` with a `code` |
+| Option            | Description                                                                                                                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`             | WebSocket URL of **your** relay server                                                                                                                                            |
+| `reducer`         | The shared game reducer                                                                                                                                                           |
+| `initialState`    | The shared initial state                                                                                                                                                          |
+| `onRoomCode`      | Called once the room exists, with the code phones use to join                                                                                                                     |
+| `roomId`          | Optional. Omit it (the normal case) and the relay mints a code; a code you supply may be refused as `ROOM_EXISTS`                                                                 |
+| `onStatusChange`  | Called when the relay connection changes: `connecting` → `open`, then `reconnecting` ↔ `open` across drops, and `closed` at the end                                               |
+| `resume`          | Take the room back after a dropped connection (default `true`). `false` ends the room on any drop                                                                                 |
+| `onError`         | Receives runtime and relay errors; relay errors are `RelayError` with a `code`                                                                                                    |
 | `stateThrottleMs` | Minimum interval between state broadcasts. Defaults to 50ms here (not the LAN default of 33ms) so a continuously updating game stays inside the relay's per-connection rate limit |
 
 Instance members:
@@ -79,6 +80,7 @@ Instance members:
 - `getState()` — current authoritative state.
 - `subscribe(listener)` — subscribe to state changes; returns an unsubscribe fn.
 - `dispatch(action)` — dispatch a trusted host-side action.
+- `roomCode` — the room's code, or `null` until the relay confirms the room.
 - `status` — `connecting` until the relay confirms the room, then `open`;
   `reconnecting` while taking the room back after a drop; `closed` once the
   room is gone.
@@ -124,7 +126,7 @@ size-bounded (`DEFAULT_MAX_MESSAGE_BYTES`) before parsing.
 ## Deploy your own relay — the SDK never points at anyone else's
 
 The relay `url` is **required config with no default**. Couch Kit ships the relay
-as *source you deploy yourself*
+as _source you deploy yourself_
 ([`services/relay`](https://github.com/faluciano/react-native-couch-kit/tree/main/services/relay)),
 not a hosted service. Every game you build points at the relay **you** deploy;
 nobody consuming this SDK is routed through another developer's infrastructure.

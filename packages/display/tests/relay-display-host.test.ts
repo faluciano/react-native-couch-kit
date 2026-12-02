@@ -316,11 +316,14 @@ describe("RelayDisplayHost", () => {
     expect(MockWebSocket.all.length).toBe(sockets);
   });
 
-  test("a socket error surfaces to onError", () => {
+  test("a socket error is reported once, by the close that follows it", () => {
     const errors: Error[] = [];
     const { ws } = makeHost((e) => errors.push(e));
     ws.onerror?.(new Error("socket down"));
-    expect(errors.map((e) => e.message)).toContain("socket down");
+    expect(errors).toHaveLength(0);
+    ws.serverClose(1006);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain("code 1006");
   });
 
   test("stop() closes the socket", () => {
@@ -794,6 +797,33 @@ describe("resuming after a dropped connection", () => {
     expect(host.status).toBe("open");
     expect(statuses).toEqual(["open", "reconnecting", "open"]);
     // Updates sent while the socket was down never arrived: catch everyone up.
+    expect(
+      next.dataMessages().some(({ msg }) => msg.type === "STATE_UPDATE"),
+    ).toBe(true);
+    expect(errors).toEqual([]);
+    host.stop();
+  });
+
+  test("sends no game data on a reconnected socket until the room is resumed", async () => {
+    const { host, ws, errors } = makeResumable();
+    await joinPeer(ws, "p1", SECRET);
+    ws.serverClose(1006);
+    const next = await nextSocket(ws);
+    next.open();
+
+    host.dispatch({ type: "BUMP" });
+    await flush();
+    expect(next.frames().map((f) => f.type)).toEqual([
+      RelayMessageTypes.CREATE_ROOM,
+    ]);
+
+    next.fromServer({
+      type: RelayMessageTypes.ROOM_RESUMED,
+      roomId: "ROOM",
+      peerId: "h2",
+      peers: ["p1"],
+    });
+    await flush();
     expect(
       next.dataMessages().some(({ msg }) => msg.type === "STATE_UPDATE"),
     ).toBe(true);
