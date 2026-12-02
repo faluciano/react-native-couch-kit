@@ -58,6 +58,18 @@ export function findProjectVite(cwd: string): string | null {
   }
 }
 
+/** The port a started Vite dev server is listening on, if it can be read. */
+export function listeningPort(server: {
+  httpServer?: { address(): unknown } | null;
+}): number | undefined {
+  const address = server.httpServer?.address();
+  if (typeof address === "object" && address !== null && "port" in address) {
+    const { port } = address as { port: unknown };
+    if (typeof port === "number") return port;
+  }
+  return undefined;
+}
+
 export const dev = new Command("dev")
   .description("Start development server with LAN access for mobile testing")
   .option("-p, --port <port>", "Port number", "5173")
@@ -103,10 +115,17 @@ export const dev = new Command("dev")
 
       await server.listen();
 
-      console.log(`  Local:   http://localhost:${port}/`);
+      // Vite moves to the next free port when the requested one is taken, so
+      // report the port it actually bound: phones need the real URL.
+      const boundPort = listeningPort(server) ?? port;
+      if (boundPort !== port) {
+        console.log(`  Port ${port} is in use; using ${boundPort} instead.\n`);
+      }
 
-      if (lanIp) {
-        console.log(`  LAN:     http://${lanIp}:${port}/`);
+      console.log(`  Local:   http://localhost:${boundPort}/`);
+
+      if (lanIp && options.host) {
+        console.log(`  LAN:     http://${lanIp}:${boundPort}/`);
         console.log(`\n  Scan QR or open LAN URL on your mobile device`);
       }
 

@@ -60,11 +60,18 @@ jobs:
       - name: Test relay routing core
         working-directory: services/relay
         run: bun test
+      - name: Typecheck Bun relay
+        # Server, routing core and tests, against the root's TypeScript and
+        # Bun types (the relay itself has no dependencies to install).
+        run: |
+          bun install --frozen-lockfile
+          cd services/relay && ../../node_modules/.bin/tsc --noEmit
       - name: Typecheck Cloudflare Worker
+        # The Worker against workerd's types, its tests against Bun's.
         working-directory: services/relay-worker
         run: |
           bun install --frozen-lockfile
-          bunx tsc --noEmit
+          bun run typecheck
       - name: Test Cloudflare Worker
         # Runs the Worker in workerd (wrangler dev --local): no account needed.
         working-directory: services/relay-worker

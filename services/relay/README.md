@@ -27,14 +27,14 @@ The relay is a public endpoint, so it bounds the blast radius of a hostile
 client without any external dependency (all limits are in-memory, per process,
 matching the single-instance model). Defaults are generous for party-game scale:
 
-| Limit                          | Default | Env override             | On breach                                  |
-| ------------------------------ | ------- | ------------------------ | ------------------------------------------ |
-| Messages / player / second     | 75      | _(code: `messagesPerWindow`)_ | `RATE_LIMITED` error, then socket closed (`1008`) |
-| Messages / host / second       | 1200    | _(code: `hostMessagesPerWindow`)_ | `RATE_LIMITED` error, then socket closed (`1008`) — which ends the room |
-| Concurrent rooms               | 1000    | _(code: `maxRooms`)_     | `SERVER_BUSY` error on `CREATE_ROOM`       |
-| Players per room               | 16      | _(code: `maxPlayersPerRoom`)_ | `ROOM_FULL` error on `JOIN_ROOM`      |
-| Concurrent connections / IP    | 50      | `MAX_CONNECTIONS_PER_IP` | `429` on upgrade                           |
-| Message size                   | 256 KiB | _(code: `MAX_MESSAGE_BYTES`)_ | `MESSAGE_TOO_LARGE` error             |
+| Limit                       | Default | Env override                      | On breach                                                                         |
+| --------------------------- | ------- | --------------------------------- | --------------------------------------------------------------------------------- |
+| Messages / player / second  | 75      | _(code: `messagesPerWindow`)_     | `RATE_LIMITED` error, then socket closed (`1008`)                                 |
+| Messages / host / second    | 1200    | _(code: `hostMessagesPerWindow`)_ | `RATE_LIMITED` error, then socket closed (`1008`) — which ends the room           |
+| Concurrent rooms            | 1000    | _(code: `maxRooms`)_              | `SERVER_BUSY` error on `CREATE_ROOM`                                              |
+| Players per room            | 16      | _(code: `maxPlayersPerRoom`)_     | `ROOM_FULL` error on `JOIN_ROOM`                                                  |
+| Concurrent connections / IP | 50      | `MAX_CONNECTIONS_PER_IP`          | `429` on upgrade                                                                  |
+| Message size                | 256 KiB | _(code: `MAX_MESSAGE_BYTES`)_     | `MESSAGE_TOO_LARGE` error (frames over 512 KiB: socket closed by Bun with `1006`) |
 
 Set `ALLOWED_ORIGINS` (comma-separated) to reject WebSocket upgrades from other
 origins with `403`; unset (the default) allows any origin, since displays are
@@ -70,23 +70,31 @@ held messages are not lost to hibernation.
 
 ## Protocol (summary)
 
-Clients connect to **`wss://<host>/r/<ROOM>`** and then speak JSON; `data` is an
-opaque Couch Kit message string. The room appears in both the URL and the
-handshake because a per-room relay (the Durable Object one) has to route the
-socket before reading any frame — this server ignores the path, so both work.
+Phones (and a display resuming its room) connect to **`wss://<host>/r/<ROOM>`**;
+a display opening a new room connects to **`wss://<host>/new`** and lets the
+relay pick the code. Both then speak JSON; `data` is an opaque Couch Kit message
+string. The room appears in both the URL and the handshake because a per-room
+relay (the Durable Object one) has to route the socket before reading any frame
+— this server ignores the path, so both work.
+
+The Worker also refuses a `CREATE_ROOM` or `JOIN_ROOM` naming a code other than
+the one in the URL (`MALFORMED` / `ROOM_NOT_FOUND`, then a `1008` close). This
+server, which has no per-room address, cannot check that.
 
 **Room codes are case-insensitive.** They get read off a TV and retyped or
 re-scanned, so `ab12` and `AB12` are the same room; `RelayRooms` canonicalises
 them in one place.
 
-| From    | Message                                   | Effect                                  |
-| ------- | ----------------------------------------- | --------------------------------------- |
-| display | `{type:"CREATE_ROOM", roomId}`            | creates room → `ROOM_CREATED` (with `resumeToken`) |
-| display | `{type:"CREATE_ROOM", roomId, resumeToken}` | takes the room back → `ROOM_RESUMED` (with `peers`) + held phone `DATA` |
-| phone   | `{type:"JOIN_ROOM", roomId}`              | joins → `ROOM_JOINED` + host `PEER_JOINED` |
-| phone   | `{type:"DATA", roomId, data}`             | → host as `{...,from:<peerId>}`          |
-| display | `{type:"DATA", roomId, to, data}`         | → that player (unicast)                 |
-| display | `{type:"DATA", roomId, data}`             | → all players (broadcast)               |
+| From    | Message                                     | Effect                                                                                                                      |
+| ------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| display | `{type:"CREATE_ROOM"}`                      | creates a room under a code the relay mints → `ROOM_CREATED` (with `roomId`, `resumeToken`)                                 |
+| display | `{type:"CREATE_ROOM", roomId}`              | creates a room under a code of its choosing → `ROOM_CREATED` (with `resumeToken`)                                           |
+| display | `{type:"CREATE_ROOM", roomId, resumeToken}` | takes the room back → `ROOM_RESUMED` (with `peers`) + held phone `DATA`                                                     |
+| phone   | `{type:"JOIN_ROOM", roomId}`                | joins → `ROOM_JOINED` + host `PEER_JOINED`                                                                                  |
+| phone   | `{type:"DATA", roomId, data}`               | → host as `{...,from:<peerId>}`                                                                                             |
+| display | `{type:"DATA", roomId, to, data}`           | → that player (unicast)                                                                                                     |
+| display | `{type:"DATA", roomId, data}`               | → all players (broadcast)                                                                                                   |
+| display | `{type:"DATA_MULTI", payloads}`             | `payloads` maps peer id → data; each player gets its own `DATA` (one frame for per-player views); unknown peers are skipped |
 
 Message constants mirror `@couch-kit/client`'s `relay-protocol.ts`; they are
 duplicated in `src/rooms.ts` to keep this service self-contained.
@@ -95,8 +103,9 @@ duplicated in `src/rooms.ts` to keep this service self-contained.
 
 For a hosted, cross-network relay, prefer **[`../relay-worker`](../relay-worker)**
 — Cloudflare Workers + Durable Objects, one object per room. That is what Couch
-Kit itself runs. It has no single-replica ceiling, deploys without dropping live
-games, and hibernates when idle.
+Kit itself runs. It has no single-replica ceiling, keeps each room's resume
+state across a deploy (a deploy drops sockets, and displays resume within the
+30-second grace window), and hibernates when idle.
 
 This Bun server remains the **reference implementation and the self-host / LAN
 option**: one process, zero dependencies, easy to read and to run anywhere.

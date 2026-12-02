@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, type CSSProperties } from "react";
+import { useState, useCallback, type CSSProperties } from "react";
 import type { DebugPanelData } from "@couch-kit/client";
 
 export interface DebugOverlayProps {
@@ -103,20 +103,7 @@ export function DebugOverlay({
 }: DebugOverlayProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [activeTab, setActiveTab] = useState<"actions" | "state">("actions");
-  const tapCountRef = useRef(0);
-  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const handleToggle = useCallback(() => {
-    tapCountRef.current++;
-
-    if (tapTimerRef.current) {
-      clearTimeout(tapTimerRef.current);
-    }
-
-    tapTimerRef.current = setTimeout(() => {
-      tapCountRef.current = 0;
-    }, 300);
-
     setCollapsed((prev) => !prev);
   }, []);
 

@@ -199,6 +199,54 @@ describe("error boundary", () => {
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(errorSpy.mock.calls[0][0]).toContain("Middleware 0");
   });
+
+  test("an error thrown by the reducer propagates instead of being blamed on middleware", () => {
+    const errorSpy = mock(() => {});
+    console.error = errorSpy;
+
+    const failingReducer: GameReducer<
+      TestState,
+      TestAction | InternalAction<TestState>
+    > = () => {
+      throw new Error("bad payload");
+    };
+    const passThrough: Middleware<TestState, TestAction> =
+      () => (next) => (action) =>
+        next(action);
+
+    const enhanced = applyMiddleware<TestState, TestAction>(
+      passThrough,
+      passThrough,
+    )(failingReducer);
+
+    expect(() => enhanced(initialState, { type: "INCREMENT" })).toThrow(
+      "bad payload",
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  test("a middleware may still catch a downstream error itself", () => {
+    const failingReducer: GameReducer<
+      TestState,
+      TestAction | InternalAction<TestState>
+    > = () => {
+      throw new Error("bad payload");
+    };
+    const recovering: Middleware<TestState, TestAction> =
+      (api) => (next) => (action) => {
+        try {
+          return next(action);
+        } catch {
+          return api.getState();
+        }
+      };
+
+    const enhanced = applyMiddleware<TestState, TestAction>(recovering)(
+      failingReducer,
+    );
+
+    expect(enhanced(initialState, { type: "INCREMENT" })).toBe(initialState);
+  });
 });
 
 // ---------------------------------------------------------------------------

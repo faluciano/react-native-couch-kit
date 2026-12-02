@@ -11,7 +11,7 @@ Monorepo: 7 packages under packages/ — core, runtime, client, display, host, c
 core is the foundation; runtime builds next and powers authoritative hosts.
 Build order: core, runtime, client, display, then host/cli/devtools.
 display (@couch-kit/display) is the browser display host for the cross-network relay (RelayDisplayHost).
-Relay services live outside the workspace: services/relay (single-process Bun relay, reference/self-host) and services/relay-worker (Cloudflare Workers + Durable Objects, one DO per room; what production uses). Relay tests are in services/relay/tests and run in the separate relay CI job, not via bun run test.
+Relay services live outside the workspace: services/relay (single-process Bun relay, reference/self-host) and services/relay-worker (Cloudflare Workers + Durable Objects, one DO per room; what production uses). Relay tests are in services/relay/tests (routing core) and services/relay-worker/tests (the Worker end to end, against wrangler dev --local); both run in the separate relay CI job, not via bun run test.
 
 Key rules:
 - Host is authoritative. Clients receive full state snapshots.

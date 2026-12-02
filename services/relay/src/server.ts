@@ -38,7 +38,7 @@ function originAllowed(req: Request): boolean {
   return origin !== null && allowedOrigins.includes(origin);
 }
 
-const server = Bun.serve<SocketData, undefined>({
+const server = Bun.serve<SocketData>({
   port,
   fetch(req, server) {
     const url = new URL(req.url);
@@ -62,6 +62,11 @@ const server = Bun.serve<SocketData, undefined>({
     return new Response("Couch Kit relay", { status: 200 });
   },
   websocket: {
+    // Above the core's MAX_MESSAGE_BYTES (256 KiB), so an oversized message
+    // still gets the core's MESSAGE_TOO_LARGE answer, as on the Worker. Only a
+    // frame beyond this hard cap is cut off by Bun itself, with a 1006 close —
+    // which a display would read as a network drop. Clients never send one:
+    // the display refuses to send frames over 256 KiB.
     maxPayloadLength: 512 * 1024,
     // Game state broadcasts are JSON and highly repetitive — a card game's
     // ruleset alone compresses ~84%. The relay forwards opaque envelopes, so

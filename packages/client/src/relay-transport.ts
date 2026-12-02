@@ -17,7 +17,24 @@ export interface RelayTransportOptions {
   url: string;
   /** Room code identifying the display host to connect to. */
   roomId: string;
+  /**
+   * Called for a relay error that does not end the session — the relay
+   * dropped one frame (`MESSAGE_TOO_LARGE`, `MALFORMED`, ...) and kept the
+   * socket open. Errors that do end it arrive as a terminal close instead,
+   * with the relay's code as the reason.
+   */
+  onRelayError?: (code: string, message: string) => void;
 }
+
+/**
+ * Relay errors that end the session after the room was joined. Before
+ * `ROOM_JOINED` every error is terminal: the join itself was refused.
+ * `RATE_LIMITED` is listed because the relay closes the socket right after it.
+ */
+const TERMINAL_AFTER_JOIN: ReadonlySet<string> = new Set([
+  RelayErrorCodes.ROOM_NOT_FOUND,
+  RelayErrorCodes.RATE_LIMITED,
+]);
 
 /**
  * Terminal close code (WebSocket policy violation). `close()` can't be called
@@ -34,11 +51,13 @@ const POLICY_CLOSE_CODE = 1008;
  * open/message/close surface as the default transport — wrapping each outbound
  * game message in a relay `DATA` envelope and unwrapping inbound ones. Room-level
  * failures (unknown/full room) are surfaced as a terminal close so the client's
- * reconnect logic does not hammer a room that will never accept it.
+ * reconnect logic does not hammer a room that will never accept it; errors about
+ * a single frame once joined leave the session open (see `onRelayError`).
  */
 export class RelayClientTransport implements ClientTransport {
   private readonly ws: WebSocket;
   private readonly roomId: string;
+  private readonly onRelayError?: (code: string, message: string) => void;
   /**
    * One session secret per relay and room. Anyone can open a relay room and
    * share its link; a secret shared across rooms would let that room's display
@@ -62,6 +81,7 @@ export class RelayClientTransport implements ClientTransport {
 
   constructor(options: RelayTransportOptions) {
     this.roomId = options.roomId;
+    this.onRelayError = options.onRelayError;
     this.sessionScope = `relay:${options.url}#${options.roomId.toUpperCase()}`;
     this.ws = new WebSocket(relayRoomUrl(options.url, options.roomId));
 
@@ -143,6 +163,18 @@ export class RelayClientTransport implements ClientTransport {
         this.onmessage?.(msg.data);
         break;
       case RelayMessageTypes.ERROR:
+        // Once joined, most relay errors are about one frame (too large,
+        // malformed) and the relay keeps the socket open: ending the session
+        // over them would strand the player, since a 1008 is never retried.
+        // `onerror` is not used for these — to the client it means the
+        // connection failed.
+        if (
+          this.state === TransportReadyState.OPEN &&
+          !TERMINAL_AFTER_JOIN.has(msg.code)
+        ) {
+          this.onRelayError?.(msg.code, msg.message);
+          break;
+        }
         // Room-level failures are terminal: report a policy close so the client
         // does not attempt to reconnect, then close the underlying socket. The
         // relay's code travels along as the reason — "ROOM_NOT_FOUND" is

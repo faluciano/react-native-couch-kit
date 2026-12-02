@@ -145,11 +145,13 @@ describe("GameHostRuntime", () => {
     expect(update?.type).toBe(MessageTypes.STATE_UPDATE);
     if (update?.type === MessageTypes.STATE_UPDATE) {
       expect(update.payload.newState).toEqual(runtime.getState());
-      // The applied action, stamped with the sender's authoritative ID.
+      // The applied action, stamped with the sender's authoritative ID and
+      // the host's clock.
       expect(update.payload.action).toEqual({
         type: "INCREMENT",
         payload: 5,
         playerId: welcome.payload.playerId,
+        timestamp: expect.any(Number),
       });
     }
   });
@@ -1331,5 +1333,113 @@ describe("GameHostRuntime stop and restart", () => {
     runtime.stop();
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(runtime.getState().players[id]).toBeDefined();
+  });
+
+  test("a JOIN whose reply fails is rolled back so the client can retry", async () => {
+    let failProjection = true;
+    const errors: Error[] = [];
+    const left: string[] = [];
+    const { runtime, transport } = createRuntime({
+      project: (state) => {
+        if (failProjection) throw new Error("no hand yet");
+        return state;
+      },
+      onError: (error) => errors.push(error),
+      onPlayerLeft: (id) => left.push(id),
+    });
+
+    const secret = await joinPlayer(runtime, "connection-1");
+    const failure = transport.lastSent("connection-1");
+    expect(failure?.type).toBe(MessageTypes.ERROR);
+    if (failure?.type === MessageTypes.ERROR) {
+      expect(failure.payload.code).toBe("JOIN_FAILED");
+    }
+    expect(errors).toHaveLength(1);
+    const [player] = Object.values(runtime.getState().players);
+    expect(player.connected).toBe(false);
+    expect(left).toEqual([player.id]);
+
+    failProjection = false;
+    await runtime.handleMessage("connection-1", {
+      type: MessageTypes.JOIN,
+      payload: { name: "Alice", secret },
+    });
+    expect(transport.lastSent("connection-1")?.type).toBe(
+      MessageTypes.RECONNECTED,
+    );
+    expect(runtime.getState().players[player.id].connected).toBe(true);
+    runtime.stop();
+  });
+
+  test("a taken-over connection stops receiving state and can JOIN to take it back", async () => {
+    const { runtime, transport } = createRuntime();
+    const secret = await joinPlayer(runtime, "connection-1");
+    await joinPlayer(runtime, "connection-2", secret);
+
+    runtime.dispatch({ type: "RESET" });
+    runtime.dispatch({ type: "INCREMENT", payload: 1, playerId: "x" });
+    await flushBroadcast();
+    expect(transport.recipients.at(-1)).toEqual(["connection-2"]);
+
+    await runtime.handleMessage("connection-1", {
+      type: MessageTypes.JOIN,
+      payload: { name: "Alice", secret },
+    });
+    expect(transport.lastSent("connection-1")?.type).toBe(
+      MessageTypes.RECONNECTED,
+    );
+    await runtime.handleMessage("connection-1", {
+      type: MessageTypes.ACTION,
+      payload: { type: "INCREMENT", payload: 2 },
+    });
+    await flushBroadcast();
+    expect(transport.recipients.at(-1)).toEqual(["connection-1"]);
+    runtime.stop();
+  });
+
+  test("the host stamps playerId and timestamp on client actions", async () => {
+    const seen: ScoreAction[] = [];
+    const { runtime } = createRuntime();
+    runtime.subscribeActions((action) => {
+      if (action.type === "INCREMENT") seen.push(action as ScoreAction);
+    });
+    await joinPlayer(runtime, "connection-1");
+    const before = Date.now();
+    await runtime.handleMessage("connection-1", {
+      type: MessageTypes.ACTION,
+      payload: {
+        type: "INCREMENT",
+        payload: 1,
+        playerId: "someone-else",
+        timestamp: 0,
+      },
+    });
+    expect(seen).toHaveLength(1);
+    const action = seen[0] as ScoreAction & { timestamp?: number };
+    expect(action.playerId).not.toBe("someone-else");
+    expect(action.timestamp).toBeGreaterThanOrEqual(before);
+    runtime.stop();
+  });
+
+  test("updateConfig applies a new reducer", async () => {
+    const { runtime } = createRuntime();
+    runtime.updateConfig({
+      initialState,
+      reducer: (state, action) =>
+        action.type === "RESET" ? { ...state, status: "reset" } : state,
+      stateThrottleMs: 0,
+    });
+    runtime.dispatch({ type: "RESET" });
+    expect(runtime.getState().status).toBe("reset");
+    runtime.stop();
+  });
+
+  test("stop() reports each connected player through onPlayerLeft", async () => {
+    const left: string[] = [];
+    const { runtime } = createRuntime({ onPlayerLeft: (id) => left.push(id) });
+    await joinPlayer(runtime, "connection-1");
+    runtime.stop();
+    expect(left).toEqual(Object.keys(runtime.getState().players));
+    expect(left).toHaveLength(1);
   });
 });

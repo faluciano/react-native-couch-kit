@@ -137,7 +137,7 @@ export interface GameHostRuntimeConfig<
  */
 export class GameHostRuntime<S extends IGameState, A extends IAction> {
   private config: GameHostRuntimeConfig<S, A>;
-  private readonly reducer: GameReducer<S, A | InternalAction<S>>;
+  private reducer: GameReducer<S, A | InternalAction<S>>;
   private state: S;
   private transport: GameRuntimeTransport | null;
   private readonly listeners = new Set<() => void>();
@@ -145,7 +145,6 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
   private readonly sessionManager: HostSessionManager;
   private readonly rateLimiter = new ActionRateLimiter();
   private readonly broadcastScheduler: BroadcastScheduler;
-  private readonly assetsLoaded = new Map<string, boolean>();
   private readonly activeConnections = new Map<string, number>();
   private readonly joinedConnections = new Set<string>();
   private readonly pendingJoins = new Set<string>();
@@ -225,8 +224,16 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
     this.broadcastScheduler.schedule(this.broadcastState);
   }
 
-  /** Updates mutable callbacks and timing options while preserving state. */
+  /**
+   * Updates callbacks, the reducer and timing options while preserving state.
+   * `initialState` is only read by the constructor and is ignored here.
+   */
   updateConfig(config: GameHostRuntimeConfig<S, A>): void {
+    // A new reducer reference (Fast Refresh, or one that closes over props)
+    // takes effect for the next action instead of being silently dropped.
+    if (config.reducer !== this.config.reducer) {
+      this.reducer = createGameReducer(config.reducer);
+    }
     this.config = config;
     this.broadcastScheduler.setStateThrottleMs(
       config.stateThrottleMs ?? DEFAULT_STATE_THROTTLE_MS,
@@ -325,6 +332,7 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
         }
 
         this.pendingJoins.add(connectionId);
+        let registered = false;
         try {
           const joinPayload: JoinSessionPayload = {
             name: sanitizePlayerName(message.payload.name),
@@ -342,6 +350,18 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
             return;
           }
 
+          // Another socket holding this secret (a second tab, or a phone
+          // whose old socket has not timed out yet) is taken over: it stops
+          // receiving state, and may JOIN again to take the session back.
+          const previousConnection =
+            this.sessionManager.getSocketIdForSecret(secret);
+          if (
+            previousConnection !== undefined &&
+            previousConnection !== connectionId
+          ) {
+            this.joinedConnections.delete(previousConnection);
+          }
+
           const { playerId, isReconnect, action } =
             this.sessionManager.registerJoin<S>(
               connectionId,
@@ -349,10 +369,10 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
               hashedId,
               this.state.players,
             );
+          registered = true;
 
           this.applyAction(action);
           this.joinedConnections.add(connectionId);
-          this.assetsLoaded.set(playerId, false);
           this.invokeLifecycleCallback(
             "onPlayerJoined",
             this.config.onPlayerJoined
@@ -385,6 +405,10 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
           this.notifyError(
             new Error(`Join failed: ${cause.message}`, { cause }),
           );
+          // The join was recorded before the reply failed (a `project` that
+          // throws for the new player, say). Undo it as a disconnect would, so
+          // the client's retry is a reconnect rather than ALREADY_JOINED.
+          if (registered) this.releaseConnection(connectionId);
           this.send(connectionId, {
             type: MessageTypes.ERROR,
             payload: {
@@ -432,9 +456,12 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
           return;
         }
 
+        // `playerId` and `timestamp` are set by the host: a client must not
+        // be able to act as someone else, or backdate an action to win a race.
         const stamped = {
           ...actionPayload,
           playerId: authorization.playerId,
+          timestamp: Date.now(),
         } as A;
         const action = this.authorizeGameAction(
           stamped,
@@ -485,10 +512,7 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
 
       case MessageTypes.ASSETS_LOADED: {
         const playerId = this.sessionManager.getPlayerIdForSocket(connectionId);
-        if (playerId) {
-          this.assetsLoaded.set(playerId, true);
-          this.log(`[GameRuntime] Assets loaded for ${playerId}`);
-        }
+        if (playerId) this.log(`[GameRuntime] Assets loaded for ${playerId}`);
         break;
       }
     }
@@ -498,25 +522,33 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
   handleDisconnect(connectionId: string): void {
     this.log(`[GameRuntime] Client disconnected: ${connectionId}`);
     this.activeConnections.delete(connectionId);
-    this.joinedConnections.delete(connectionId);
     this.rateLimiter.reset(connectionId);
+    this.releaseConnection(connectionId);
+  }
 
+  /**
+   * Detaches a connection from its player: marks them left (unless a newer
+   * connection already took the session over) and starts their removal timer.
+   */
+  private releaseConnection(connectionId: string): void {
+    this.joinedConnections.delete(connectionId);
     const result = this.sessionManager.handleDisconnect<S>(connectionId);
-    if (result.kind === "unknown") return;
-
-    this.assetsLoaded.delete(result.playerId);
-    if (result.kind === "stale") return;
+    if (result.kind !== "left") return;
 
     this.applyAction(result.action);
+    this.notifyPlayerLeft(result.playerId);
+    this.scheduleRemoval(result.playerId, result.secret);
+  }
+
+  private notifyPlayerLeft(playerId: string): void {
     this.invokeLifecycleCallback(
       "onPlayerLeft",
       this.config.onPlayerLeft
         ? () => {
-            this.config.onPlayerLeft?.(result.playerId);
+            this.config.onPlayerLeft?.(playerId);
           }
         : undefined,
     );
-    this.scheduleRemoval(result.playerId, result.secret);
   }
 
   /** Surfaces transport failures through the configured host callback. */
@@ -529,8 +561,8 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
    * Cancels runtime timers and releases transport-specific state.
    *
    * Every connection is closed as far as the runtime is concerned: their
-   * players are marked disconnected now, since the old transport's disconnect
-   * events will be ignored. If a transport is attached again, those players and
+   * players are marked disconnected now (and `onPlayerLeft` fires for each),
+   * since the old transport's disconnect events will be ignored. If a transport is attached again, those players and
    * any already waiting to be removed get a fresh removal timeout, and each is
    * kept if they rejoin before it expires.
    */
@@ -539,6 +571,7 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
       const result = this.sessionManager.handleDisconnect<S>(connectionId);
       if (result.kind !== "left") continue;
       this.applyAction(result.action);
+      this.notifyPlayerLeft(result.playerId);
       this.orphanedPlayers.push({
         playerId: result.playerId,
         secret: result.secret,
@@ -546,6 +579,7 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
     }
     this.orphanedPlayers.push(...this.sessionManager.clearRemovalTimers());
     this.broadcastScheduler.cancel();
+    this.actionQueue = [];
     this.rateLimiter.clear();
     this.activeConnections.clear();
     this.joinedConnections.clear();
