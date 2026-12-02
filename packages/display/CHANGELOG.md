@@ -1,5 +1,15 @@
 # @couch-kit/display
 
+## 0.7.5
+
+### Patch Changes
+
+- [#252](https://github.com/faluciano/react-native-couch-kit/pull/252) [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513) Thanks [@faluciano](https://github.com/faluciano)! - While a reconnected display is taking its room back, it no longer sends game frames before the relay confirms with `ROOM_RESUMED`. Those frames were refused with `NOT_IN_ROOM`, surfaced as spurious `onError` reports on every network blip, and counted against the display's rate limit; the state is re-sent once the room is back, as before. Socket `error` events are no longer reported separately either: the close that always follows reports the end of a room once.
+- Updated dependencies [[`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513), [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513), [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513)]:
+  - @couch-kit/client@0.20.0
+  - @couch-kit/core@0.11.1
+  - @couch-kit/runtime@0.10.0
+
 ## 0.7.4
 
 ### Patch Changes
