@@ -1,5 +1,17 @@
 # @couch-kit/client
 
+## 0.20.0
+
+### Minor Changes
+
+- [#252](https://github.com/faluciano/react-native-couch-kit/pull/252) [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513) Thanks [@faluciano](https://github.com/faluciano)! - - The relay transport no longer ends the session on every relay `ERROR`. Once a room is joined, errors about a single frame (`MESSAGE_TOO_LARGE`, `MALFORMED`, `NOT_IN_ROOM`, ...) leave the socket open and are reported through the new optional `onRelayError(code, message)` option. Before, one oversized action closed the session with 1008, which the client never retries. `ROOM_NOT_FOUND` and `RATE_LIMITED` still end it, as does any error before `ROOM_JOINED`.
+  - `useDebugPanel`'s `enabled` option is now optional and defaults to `true`, so `useDebugPanel(client)` — the documented usage — compiles and captures. The docs now say actions are recorded only through `logAction`.
+
+### Patch Changes
+
+- Updated dependencies [[`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513)]:
+  - @couch-kit/core@0.11.1
+
 ## 0.19.0
 
 ### Minor Changes

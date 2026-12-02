@@ -1,5 +1,11 @@
 # @couch-kit/core
 
+## 0.11.1
+
+### Patch Changes
+
+- [#252](https://github.com/faluciano/react-native-couch-kit/pull/252) [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513) Thanks [@faluciano](https://github.com/faluciano)! - `applyMiddleware` no longer swallows errors thrown by the reducer (or further down the chain). They used to be caught by each middleware's error boundary, logged as "Middleware N threw", and the action reported as applied. They now propagate, so the runtime reports them through `onError` and `ACTION_FAILED`. A middleware that throws on its own is still logged and skipped as before, and a middleware can still catch a downstream error itself.
+
 ## 0.11.0
 
 ### Minor Changes

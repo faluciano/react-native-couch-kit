@@ -1,5 +1,14 @@
 # @couch-kit/host
 
+## 2.1.8
+
+### Patch Changes
+
+- [#252](https://github.com/faluciano/react-native-couch-kit/pull/252) [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513) Thanks [@faluciano](https://github.com/faluciano)! - Housekeeping: the host README imports the bundle manifest by its real name (`www-manifest.json`), says `wsPort` defaults to the HTTP port + 2, and drops a stale claim about frame lengths. Removed an unused internal module from the host and an unused tap counter (with its timer) from `DebugOverlay`.
+- Updated dependencies [[`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513), [`d3276df`](https://github.com/faluciano/react-native-couch-kit/commit/d3276dfb85ed93f4696167457c347a850073d513)]:
+  - @couch-kit/core@0.11.1
+  - @couch-kit/runtime@0.10.0
+
 ## 2.1.7
 
 ### Patch Changes
