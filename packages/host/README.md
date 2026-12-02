@@ -69,7 +69,8 @@ Returns:
 - `state`: canonical host state
 - `dispatch(action)`: dispatches an action into your reducer
 - `serverUrl`: HTTP URL phones should open (or `devServerUrl` in dev mode)
-- `serverError`: static server error (if startup fails)
+- `serverError`: controller (static file) server error, if it failed to start
+- `wsError`: game WebSocket server error, if it failed to start (e.g. the port is taken). Phones can load the controller but cannot connect while this is set, so show it instead of the join QR code. `null` while starting or listening.
 
 ### `useExtractAssets(manifest)`
 
@@ -118,6 +119,7 @@ To react to player events outside of state (e.g., logging, analytics), use the c
 
 - `onPlayerJoined?: (playerId: string, name: string) => void` -- called when a player successfully joins.
 - `onPlayerLeft?: (playerId: string) => void` -- called when a player disconnects.
+- `onPlayerAssetsLoaded?: (playerId: string) => void` -- called when a player's controller reports it finished preloading assets. Fires again after each reconnect.
 - `onError?: (error: Error) => void` -- called when a server error occurs.
 
 ### 1. Configure the Provider

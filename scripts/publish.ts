@@ -21,8 +21,10 @@ const PACKAGES = [
 // way: authentication failures and first-publish permission errors (e.g. for a
 // brand-new package) also return 403, and swallowing those would silently skip
 // a real, unpublished release.
+// npm's staged publishing answers a repeat with "Cannot publish over
+// previously staged version" (409) instead, which is the same situation.
 const ALREADY_PUBLISHED_PATTERN =
-  /cannot publish over the previously published versions/i;
+  /cannot publish over (the )?previously (published versions|staged version)/i;
 
 function isAlreadyPublishedError(stderr: string): boolean {
   return ALREADY_PUBLISHED_PATTERN.test(stderr);

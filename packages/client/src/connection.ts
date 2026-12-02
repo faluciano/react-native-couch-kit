@@ -170,6 +170,7 @@ export function resolveSessionSecret(
  */
 export type HostMessageEffect<S> =
   | { kind: "setPlayerId"; playerId: string }
+  | { kind: "serverTime"; serverTime: number }
   | { kind: "hydrate"; state: S }
   | { kind: "pong"; payload: PongPayload }
   | { kind: "error"; error: HostError }
@@ -194,6 +195,7 @@ export function interpretHostMessage<S>(
   switch (msg.type) {
     case MessageTypes.WELCOME:
       return [
+        { kind: "serverTime", serverTime: msg.payload.serverTime },
         { kind: "setPlayerId", playerId: msg.payload.playerId },
         { kind: "hydrate", state: msg.payload.state as S },
       ];

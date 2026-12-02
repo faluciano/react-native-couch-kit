@@ -128,6 +128,12 @@ export interface GameHostRuntimeConfig<
   stateThrottleMs?: number;
   onPlayerJoined?: (playerId: string, name: string) => void;
   onPlayerLeft?: (playerId: string) => void;
+  /**
+   * Called when a joined player's controller reports that it finished
+   * preloading assets (`ASSETS_LOADED`). It may fire more than once for a
+   * player: a controller reports again after each reconnect.
+   */
+  onPlayerAssetsLoaded?: (playerId: string) => void;
   onError?: (error: Error) => void;
 }
 
@@ -511,8 +517,19 @@ export class GameHostRuntime<S extends IGameState, A extends IAction> {
         break;
 
       case MessageTypes.ASSETS_LOADED: {
+        // Only from a connection that currently holds a session: one that
+        // has not joined yet, or was taken over, speaks for nobody.
         const playerId = this.sessionManager.getPlayerIdForSocket(connectionId);
-        if (playerId) this.log(`[GameRuntime] Assets loaded for ${playerId}`);
+        if (!playerId) break;
+        this.log(`[GameRuntime] Assets loaded for ${playerId}`);
+        this.invokeLifecycleCallback(
+          "onPlayerAssetsLoaded",
+          this.config.onPlayerAssetsLoaded
+            ? () => {
+                this.config.onPlayerAssetsLoaded?.(playerId);
+              }
+            : undefined,
+        );
         break;
       }
     }

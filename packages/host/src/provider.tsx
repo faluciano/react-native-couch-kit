@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
@@ -41,7 +42,14 @@ interface GameHostContextValue<S extends IGameState, A extends IAction> {
   state: S;
   dispatch: (action: A) => void;
   serverUrl: string | null;
+  /** Why the controller (static file) server failed to start, if it did. */
   serverError: Error | null;
+  /**
+   * Why the game's WebSocket server failed to start (its port is taken, say),
+   * or `null` while it is starting or listening. With this set, phones can load
+   * the controller but cannot connect, so show it rather than a join QR code.
+   */
+  wsError: Error | null;
   /** Reads canonical state now, without waiting for a re-render. */
   getState: () => S;
   /**
@@ -97,9 +105,11 @@ export function GameHostProvider<S extends IGameState, A extends IAction>({
   });
 
   const shutdownRef = useRef<Promise<void>>(Promise.resolve());
+  const [wsError, setWsError] = useState<Error | null>(null);
 
   useEffect(() => {
     let active = true;
+    setWsError(null);
     const port = config.wsPort || httpPort + DEFAULT_WS_PORT_OFFSET;
     const server = new GameWebSocketServer({
       port,
@@ -153,13 +163,16 @@ export function GameHostProvider<S extends IGameState, A extends IAction>({
           },
         });
 
-        await server.start();
+        // A failed start was already reported through the `error` event.
+        const failure = await server.start();
+        if (active) setWsError(failure);
       })
       .catch((error: unknown) => {
         if (!active) return;
-        runtime.handleError(
-          error instanceof Error ? error : new Error(String(error)),
-        );
+        const failure =
+          error instanceof Error ? error : new Error(String(error));
+        setWsError(failure);
+        runtime.handleError(failure);
       });
 
     return () => {
@@ -192,10 +205,11 @@ export function GameHostProvider<S extends IGameState, A extends IAction>({
       dispatch,
       serverUrl,
       serverError,
+      wsError,
       getState: runtime.getState,
       subscribeActions: runtime.subscribeActions,
     }),
-    [state, dispatch, serverUrl, serverError, runtime],
+    [state, dispatch, serverUrl, serverError, wsError, runtime],
   );
 
   return (

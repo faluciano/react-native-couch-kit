@@ -5,6 +5,7 @@
  * and JSON envelopes are routed between them by {@link RelayRooms}. Deploy one
  * instance and point every game's display + phones at it (see README).
  */
+import { clientIp } from "./client-ip";
 import { RelayRooms, type RelayConnection } from "./rooms";
 
 interface SocketData {
@@ -29,6 +30,12 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "")
 /** Max concurrent connections per client IP (socket-exhaustion bound). */
 const maxConnectionsPerIp = Number(process.env.MAX_CONNECTIONS_PER_IP ?? 50);
 
+/**
+ * Header carrying the real client address behind a proxy, or unset to use the
+ * socket's peer address. See {@link clientIp}.
+ */
+const trustProxyHeader = process.env.TRUST_PROXY_HEADER;
+
 /** Live connection count per IP, used to cap concurrent sockets. */
 const ipCounts = new Map<string, number>();
 
@@ -50,7 +57,11 @@ const server = Bun.serve<SocketData>({
       return new Response("Forbidden origin", { status: 403 });
     }
 
-    const ip = server.requestIP(req)?.address ?? "unknown";
+    const ip = clientIp(
+      req.headers,
+      server.requestIP(req)?.address,
+      trustProxyHeader,
+    );
     if ((ipCounts.get(ip) ?? 0) >= maxConnectionsPerIp) {
       return new Response("Too many connections", { status: 429 });
     }

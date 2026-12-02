@@ -5,7 +5,9 @@ import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_BASE_DELAY,
   DEFAULT_MAX_DELAY,
+  ErrorCodes,
   createGameReducer,
+  generateId,
   type ActionResult,
   type HostMessage,
   type IGameState,
@@ -119,10 +121,39 @@ export interface ClientConfig<S extends IGameState, A extends IAction> {
    * never answer.
    */
   actionResultTimeoutMs?: number;
+  /**
+   * How long (ms) a connection may take to be welcomed by the host — from
+   * starting to connect until `WELCOME`/`RECONNECTED` — before it is dropped
+   * and retried with the usual backoff (default: 10000). Covers a socket stuck
+   * connecting to an unreachable address, and a host that never answers the
+   * JOIN. Set to `0` to disable.
+   */
+  handshakeTimeoutMs?: number;
+  /**
+   * When the page resumes (see `reconnectOnResume`) with a connection that
+   * still looks open, the client pings the host and drops the connection if
+   * nothing arrives within this many ms (default: 5000). Mobile browsers often
+   * report a socket killed during sleep or a network change as open for
+   * minutes. Set to `0` to disable.
+   */
+  livenessTimeoutMs?: number;
 }
 
 /** Default for {@link ClientConfig.actionResultTimeoutMs}. */
 export const DEFAULT_ACTION_RESULT_TIMEOUT = 5000;
+
+/** Default for {@link ClientConfig.handshakeTimeoutMs}. */
+export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
+
+/** Default for {@link ClientConfig.livenessTimeoutMs}. */
+export const DEFAULT_LIVENESS_TIMEOUT = 5_000;
+
+/**
+ * Close code reported when the client itself abandons a connection that has
+ * gone quiet (handshake or liveness timeout, a transient `JOIN_FAILED`). In the
+ * application range, and recoverable: the usual backoff retries it.
+ */
+export const CLIENT_DROP_CLOSE_CODE = 4000;
 
 /**
  * Codes `sendActionWithResult` settles with when the host never got to
@@ -199,6 +230,15 @@ export function useGameClient<S extends IGameState, A extends IAction>(
   const nextActionId = useRef(0);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const intentionalClose = useRef(false);
+  // Abandons the current connection as though it had dropped (see
+  // CLIENT_DROP_CLOSE_CODE); set by each connect().
+  const dropCurrent = useRef<(() => void) | null>(null);
+  const handshakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const livenessTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // reportAssetsLoaded() was called: tell every host this client joins.
+  const assetsLoaded = useRef(false);
+  // The transport the host has welcomed (WELCOME/RECONNECTED) on.
+  const joinedTransport = useRef<ClientTransport | null>(null);
   // The last close may be retried: not intentional, not a final close code.
   // What resuming the page acts on once the backoff has given up.
   const resumable = useRef(false);
@@ -210,7 +250,7 @@ export function useGameClient<S extends IGameState, A extends IAction>(
   });
 
   // Time Sync Hook
-  const { getServerTime, rtt, handlePong } = useServerTime(
+  const { getServerTime, rtt, handlePong, seedServerTime } = useServerTime(
     config.timeSync === false ? null : openTransport,
   );
 
@@ -218,6 +258,17 @@ export function useGameClient<S extends IGameState, A extends IAction>(
   useEffect(() => {
     handlePongRef.current = handlePong;
   });
+
+  const clearConnectionTimers = useCallback(() => {
+    if (handshakeTimer.current !== null) {
+      clearTimeout(handshakeTimer.current);
+      handshakeTimer.current = null;
+    }
+    if (livenessTimer.current !== null) {
+      clearTimeout(livenessTimer.current);
+      livenessTimer.current = null;
+    }
+  }, []);
 
   const cancelRollback = useCallback(() => {
     if (rollbackTimer.current !== null) {
@@ -291,6 +342,8 @@ export function useGameClient<S extends IGameState, A extends IAction>(
     }
 
     socketRef.current = transport;
+    joinedTransport.current = null;
+    clearConnectionTimers();
     setStatus("connecting");
     setDisconnectReason(null);
 
@@ -300,13 +353,47 @@ export function useGameClient<S extends IGameState, A extends IAction>(
     // status and schedule a second, parallel reconnect.
     const isCurrent = () => socketRef.current === transport;
 
+    // Gives up on this connection as if it had dropped: detached first, so its
+    // own close event (which a dead socket may not deliver for minutes) is
+    // ignored, then retried with the usual backoff.
+    const drop = (why: string) => {
+      if (!isCurrent()) return;
+      if (configRef.current.debug)
+        console.warn(`[GameClient] Dropping connection: ${why}`);
+      handleClose(CLIENT_DROP_CLOSE_CODE);
+      try {
+        transport.close();
+      } catch {
+        // Already closing or closed.
+      }
+    };
+    dropCurrent.current = () => drop("no response from the host");
+
+    const handshakeMs = cfg.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT;
+    if (handshakeMs > 0) {
+      handshakeTimer.current = setTimeout(() => {
+        handshakeTimer.current = null;
+        drop("the host did not welcome this connection in time");
+      }, handshakeMs);
+    }
+
+    const sendAssetsLoaded = () => {
+      try {
+        transport.send(
+          JSON.stringify({ type: MessageTypes.ASSETS_LOADED, payload: true }),
+        );
+      } catch (e) {
+        if (configRef.current.debug)
+          console.error("[GameClient] Failed to send ASSETS_LOADED:", e);
+      }
+    };
+
     transport.onopen = () => {
       if (!isCurrent()) return;
       const currentCfg = configRef.current;
       setStatus("connected");
       setDisconnectReason(null);
       setOpenTransport(transport);
-      reconnectAttempts.current = 0;
       currentCfg.onConnect?.();
 
       // Session Recovery Logic -- use cryptographically random secrets
@@ -336,6 +423,11 @@ export function useGameClient<S extends IGameState, A extends IAction>(
 
     transport.onmessage = (data) => {
       if (!isCurrent()) return;
+      // Any traffic proves the connection is alive.
+      if (livenessTimer.current !== null) {
+        clearTimeout(livenessTimer.current);
+        livenessTimer.current = null;
+      }
       let msg: HostMessage;
       try {
         msg = JSON.parse(data) as HostMessage;
@@ -346,8 +438,21 @@ export function useGameClient<S extends IGameState, A extends IAction>(
 
       for (const effect of interpretHostMessage<S>(msg)) {
         switch (effect.kind) {
+          case "serverTime":
+            seedServerTime(effect.serverTime);
+            break;
           case "setPlayerId":
+            // Welcomed: the connection works end to end. The retry budget is
+            // reset here rather than on open, so a host that keeps refusing
+            // the JOIN cannot keep the client retrying forever.
             setPlayerId(effect.playerId);
+            joinedTransport.current = transport;
+            reconnectAttempts.current = 0;
+            if (handshakeTimer.current !== null) {
+              clearTimeout(handshakeTimer.current);
+              handshakeTimer.current = null;
+            }
+            if (assetsLoaded.current) sendAssetsLoaded();
             break;
           case "hydrate":
             // Full state replacement from the host's authoritative state. It
@@ -369,6 +474,12 @@ export function useGameClient<S extends IGameState, A extends IAction>(
             // any optimistic update now instead of waiting out the timer.
             rollbackToServerState();
             configRef.current.onError?.(effect.error);
+            // The host could not process the JOIN (a transient failure) and
+            // keeps the socket open, unjoined: retry on a fresh connection.
+            if (effect.error.code === ErrorCodes.JOIN_FAILED) {
+              drop("the host could not process the join");
+              return;
+            }
             break;
           case "actionResult":
             if (!effect.result.ok) {
@@ -388,6 +499,11 @@ export function useGameClient<S extends IGameState, A extends IAction>(
 
     transport.onclose = (code, reason) => {
       if (!isCurrent()) return;
+      handleClose(code, reason);
+    };
+
+    function handleClose(code: number, reason?: string) {
+      clearConnectionTimers();
       settleAllPending();
       socketRef.current = null;
       setOpenTransport(null);
@@ -397,6 +513,12 @@ export function useGameClient<S extends IGameState, A extends IAction>(
       // sit on "connecting" forever.
       setDisconnectReason(reason ? reason : null);
       resumable.current = !intentionalClose.current && isRecoverableClose(code);
+      // A final close (wrong room, rejected secret) ends this identity too; a
+      // transient drop keeps the id so the UI does not flicker while the same
+      // player reconnects.
+      if (!intentionalClose.current && !isRecoverableClose(code)) {
+        setPlayerId(null);
+      }
       configRef.current.onDisconnect?.();
 
       // Don't reconnect if the close was intentional or if the server
@@ -425,7 +547,7 @@ export function useGameClient<S extends IGameState, A extends IAction>(
       reconnectTimer.current = setTimeout(() => {
         connect();
       }, delay);
-    };
+    }
 
     transport.onerror = (e) => {
       if (!isCurrent()) return;
@@ -446,6 +568,8 @@ export function useGameClient<S extends IGameState, A extends IAction>(
     rollbackToServerState,
     settleResult,
     settleAllPending,
+    clearConnectionTimers,
+    seedServerTime,
   ]);
 
   /**
@@ -462,16 +586,31 @@ export function useGameClient<S extends IGameState, A extends IAction>(
     }
     cancelRollback();
     settleAllPending();
+    clearConnectionTimers();
     const transport = socketRef.current;
     if (!transport) return;
     socketRef.current = null;
     setOpenTransport(null);
     transport.close();
     configRef.current.onDisconnect?.();
-  }, [cancelRollback, settleAllPending]);
+  }, [cancelRollback, settleAllPending, clearConnectionTimers]);
 
   // Initial connection, and a fresh one (with a fresh retry budget) whenever
-  // the target changes.
+  // the target changes. A different target (room, URL) is a different game:
+  // the old player id means nothing there.
+  const target = JSON.stringify([
+    config.url ?? null,
+    config.wsPort ?? null,
+    config.connectionKey ?? null,
+  ]);
+  const lastTarget = useRef(target);
+  useEffect(() => {
+    if (lastTarget.current !== target) {
+      lastTarget.current = target;
+      setPlayerId(null);
+    }
+  }, [target]);
+
   useEffect(() => {
     reconnectAttempts.current = 0;
     connect();
@@ -491,8 +630,40 @@ export function useGameClient<S extends IGameState, A extends IAction>(
       ) {
         return;
       }
-      // A live or connecting transport needs nothing; a final close stays final.
-      if (socketRef.current || !resumable.current) return;
+      // A connection that looks open may have died while the phone slept:
+      // ping it, and drop it if nothing comes back. A connecting one is
+      // covered by the handshake timeout.
+      const current = socketRef.current;
+      if (current) {
+        const livenessMs =
+          configRef.current.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT;
+        if (
+          current.readyState !== TransportReadyState.OPEN ||
+          livenessMs <= 0 ||
+          livenessTimer.current !== null
+        ) {
+          return;
+        }
+        const dropProbed = dropCurrent.current;
+        try {
+          current.send(
+            JSON.stringify({
+              type: MessageTypes.PING,
+              payload: { id: generateId(), timestamp: Date.now() },
+            }),
+          );
+        } catch {
+          dropProbed?.();
+          return;
+        }
+        livenessTimer.current = setTimeout(() => {
+          livenessTimer.current = null;
+          dropProbed?.();
+        }, livenessMs);
+        return;
+      }
+      // A final close stays final.
+      if (!resumable.current) return;
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
         reconnectTimer.current = null;
@@ -629,6 +800,32 @@ export function useGameClient<S extends IGameState, A extends IAction>(
     [sendActionMessage, settleResult],
   );
 
+  /**
+   * Tells the host this controller has finished preloading its assets (the
+   * host's `onPlayerAssetsLoaded`). Sticky: sent now if joined, and again after
+   * every later join or reconnect, so call it once — e.g. pass it to
+   * `usePreload` as `onLoaded`.
+   */
+  const reportAssetsLoaded = useCallback(() => {
+    assetsLoaded.current = true;
+    const transport = socketRef.current;
+    if (
+      !transport ||
+      transport !== joinedTransport.current ||
+      transport.readyState !== TransportReadyState.OPEN
+    ) {
+      return;
+    }
+    try {
+      transport.send(
+        JSON.stringify({ type: MessageTypes.ASSETS_LOADED, payload: true }),
+      );
+    } catch (e) {
+      if (configRef.current.debug)
+        console.error("[GameClient] Failed to send ASSETS_LOADED:", e);
+    }
+  }, []);
+
   return {
     status,
     state,
@@ -648,6 +845,7 @@ export function useGameClient<S extends IGameState, A extends IAction>(
     disconnect,
     /** Manually reconnect to the host. Resets the reconnection attempt counter. */
     reconnect,
+    reportAssetsLoaded,
   };
 }
 

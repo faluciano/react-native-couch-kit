@@ -86,7 +86,14 @@ export class GameWebSocketServer extends EventEmitter<WebSocketServerEvents> {
     }
   }
 
-  public async start() {
+  /**
+   * Starts listening. Never throws: a failure (the port is taken, say) is
+   * emitted as `error` and also returned, so a caller can tell a server that
+   * never came up from errors on individual connections.
+   *
+   * @returns `null` once listening, or the error that stopped it starting.
+   */
+  public async start(): Promise<Error | null> {
     this.log(`[WebSocket] Starting server on port ${this.port}...`);
 
     this.server = new ConfigServer();
@@ -189,12 +196,12 @@ export class GameWebSocketServer extends EventEmitter<WebSocketServerEvents> {
       }
       this.emit("listening", this.port);
       this.log(`[WebSocket] Server listening on port ${this.port}`);
+      return null;
     } catch (error) {
       this.log("[WebSocket] Failed to start server:", error);
-      this.emit(
-        "error",
-        error instanceof Error ? error : new Error(String(error)),
-      );
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.emit("error", failure);
+      return failure;
     }
   }
 
