@@ -1,5 +1,13 @@
 # @couch-kit/display
 
+## 0.7.6
+
+### Patch Changes
+
+- Updated dependencies [[`f85e865`](https://github.com/faluciano/react-native-couch-kit/commit/f85e8656f920bdc4b9af8667bd7b2c08d90146f2), [`f85e865`](https://github.com/faluciano/react-native-couch-kit/commit/f85e8656f920bdc4b9af8667bd7b2c08d90146f2)]:
+  - @couch-kit/client@0.21.0
+  - @couch-kit/runtime@0.11.0
+
 ## 0.7.5
 
 ### Patch Changes

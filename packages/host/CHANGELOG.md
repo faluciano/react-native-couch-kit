@@ -1,5 +1,16 @@
 # @couch-kit/host
 
+## 2.2.0
+
+### Minor Changes
+
+- [#254](https://github.com/faluciano/react-native-couch-kit/pull/254) [`f85e865`](https://github.com/faluciano/react-native-couch-kit/commit/f85e8656f920bdc4b9af8667bd7b2c08d90146f2) Thanks [@faluciano](https://github.com/faluciano)! - `useGameHost()` now exposes `wsError`: the error that stopped the game (WebSocket) server from starting, such as its port being taken, or `null` once it is listening. Before, only the controller's static server had a status (`serverError`), so a TV could show a working join QR code while every phone failed to connect. `GameWebSocketServer.start()` resolves to that error (or `null`) instead of `void`. `onPlayerAssetsLoaded` from `@couch-kit/runtime` is accepted in the host config.
+
+### Patch Changes
+
+- Updated dependencies [[`f85e865`](https://github.com/faluciano/react-native-couch-kit/commit/f85e8656f920bdc4b9af8667bd7b2c08d90146f2)]:
+  - @couch-kit/runtime@0.11.0
+
 ## 2.1.8
 
 ### Patch Changes

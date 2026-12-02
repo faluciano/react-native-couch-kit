@@ -1,5 +1,11 @@
 # @couch-kit/runtime
 
+## 0.11.0
+
+### Minor Changes
+
+- [#254](https://github.com/faluciano/react-native-couch-kit/pull/254) [`f85e865`](https://github.com/faluciano/react-native-couch-kit/commit/f85e8656f920bdc4b9af8667bd7b2c08d90146f2) Thanks [@faluciano](https://github.com/faluciano)! - New `onPlayerAssetsLoaded(playerId)` config callback, fired each time a joined player's controller reports `ASSETS_LOADED` (it may report again after a reconnect). Errors it throws are contained and reported through `onError`. Messages from connections that have not joined, or whose session was taken over, are ignored.
+
 ## 0.10.0
 
 ### Minor Changes
