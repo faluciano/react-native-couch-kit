@@ -14,6 +14,28 @@ interface TimeSyncState {
   rtt: number; // Round Trip Time
 }
 
+/** How many recent PING/PONG samples the clock offset is chosen from. */
+export const TIME_SYNC_SAMPLE_WINDOW = 8;
+
+/**
+ * Picks the clock offset to use from recent samples: the one with the lowest
+ * round trip. A round trip is rarely symmetric, and the error in an offset
+ * estimate is bounded by half its RTT, so the fastest sample is the most
+ * accurate — a single slow PONG (common over the relay) no longer drags
+ * `getServerTime()` off by tens of milliseconds.
+ *
+ * @param samples - Recent samples, any order. Must not be empty.
+ */
+export function bestTimeSyncSample(
+  samples: readonly TimeSyncState[],
+): TimeSyncState {
+  let best = samples[0];
+  for (const sample of samples) {
+    if (sample.rtt < best.rtt) best = sample;
+  }
+  return best;
+}
+
 /**
  * Computes the clock offset and round-trip time between client and server.
  *
@@ -69,7 +91,9 @@ export function nextSyncInterval(current: number): number {
  * @param socket - The **open** client transport, or `null` while there is none.
  *   Syncing starts when this becomes an open transport, so pass a value that
  *   changes identity on open (state, not a ref read during render).
- * @returns An object with `getServerTime` (returns estimated server time), `rtt`, and `handlePong` (callback for PONG messages).
+ * @returns An object with `getServerTime` (returns estimated server time), `rtt`,
+ *   `handlePong` (callback for PONG messages) and `seedServerTime` (a rough
+ *   offset from an unsolicited server timestamp, used until the first PONG).
  */
 export function useServerTime(socket: ClientTransport | null) {
   const [timeSync, setTimeSync] = useState<TimeSyncState>({
@@ -79,6 +103,8 @@ export function useServerTime(socket: ClientTransport | null) {
 
   // Ref to track ping timestamps
   const pings = useRef<Map<string, number>>(new Map());
+  // Recent PING/PONG samples; the offset comes from the fastest of them.
+  const samples = useRef<TimeSyncState[]>([]);
 
   // Function to get current server time
   const getServerTime = useCallback(() => {
@@ -92,17 +118,35 @@ export function useServerTime(socket: ClientTransport | null) {
       const sentTime = pings.current.get(payload.id);
 
       if (sentTime) {
-        const { offset, rtt } = calculateTimeSync(
-          sentTime,
-          now,
-          payload.serverTime,
-        );
-        setTimeSync({ offset, rtt });
+        const sample = calculateTimeSync(sentTime, now, payload.serverTime);
         pings.current.delete(payload.id);
+        const window = samples.current;
+        window.push(sample);
+        if (window.length > TIME_SYNC_SAMPLE_WINDOW) window.shift();
+        // `rtt` reports the latest measurement (current latency); the offset
+        // comes from the most accurate recent sample.
+        setTimeSync({
+          offset: bestTimeSyncSample(window).offset,
+          rtt: sample.rtt,
+        });
       }
     },
     [],
   );
+
+  /**
+   * A rough offset from a server timestamp that arrived without a matching
+   * PING (the `serverTime` in WELCOME). Used only until the first PONG, so
+   * `getServerTime()` is close from the start — and stays close when PING/PONG
+   * sync is turned off. Ignores the one-way latency.
+   */
+  const seedServerTime = useCallback((serverTime: number) => {
+    if (samples.current.length > 0) return;
+    setTimeSync((current) => ({
+      offset: serverTime - Date.now(),
+      rtt: current.rtt,
+    }));
+  }, []);
 
   // Periodic Sync
   //
@@ -151,5 +195,5 @@ export function useServerTime(socket: ClientTransport | null) {
     };
   }, [socket]);
 
-  return { getServerTime, rtt: timeSync.rtt, handlePong };
+  return { getServerTime, rtt: timeSync.rtt, handlePong, seedServerTime };
 }

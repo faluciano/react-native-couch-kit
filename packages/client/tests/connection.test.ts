@@ -214,13 +214,14 @@ describe("resolveSessionSecret", () => {
 });
 
 describe("interpretHostMessage", () => {
-  test("WELCOME sets the player id then hydrates state, in order", () => {
+  test("WELCOME seeds the clock, sets the player id, then hydrates state, in order", () => {
     const msg: HostMessage = {
       type: "WELCOME",
       payload: { playerId: "p1", state: { score: 1 }, serverTime: 123 },
     };
     const effects = interpretHostMessage<{ score: number }>(msg);
     expect(effects).toEqual([
+      { kind: "serverTime", serverTime: 123 },
       { kind: "setPlayerId", playerId: "p1" },
       { kind: "hydrate", state: { score: 1 } },
     ]);

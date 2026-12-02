@@ -284,6 +284,30 @@ describe("GameHostProvider", () => {
     expect(onError.mock.calls[0]![0].message).toBe("EADDRINUSE");
   });
 
+  test("a WebSocket server that fails to start is exposed as wsError", async () => {
+    FakeConfigServer.nextStartError = new Error("EADDRINUSE");
+    const { host } = renderHost(baseConfig({ onError: () => {} }));
+
+    await waitFor(() => expect(host().wsError?.message).toBe("EADDRINUSE"));
+    // The controller server is separate and unaffected.
+    expect(host().serverError).toBeNull();
+  });
+
+  test("wsError is null once the WebSocket server is listening", async () => {
+    const { host } = renderHost();
+    await listeningServer();
+    await settle();
+    expect(host().wsError).toBeNull();
+  });
+
+  test("a socket error on one connection does not set wsError", async () => {
+    const { host } = renderHost(baseConfig({ onError: () => {} }));
+    const server = await listeningServer();
+    act(() => server.connect().fail("connection reset"));
+    await settle();
+    expect(host().wsError).toBeNull();
+  });
+
   test("a config update takes effect without restarting the server", async () => {
     const first = mock(() => {});
     const second = mock(() => {});

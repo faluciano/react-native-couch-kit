@@ -666,3 +666,261 @@ describe("useGameClient sendActionWithResult", () => {
     });
   });
 });
+
+describe("useGameClient connection health", () => {
+  async function joined(
+    overrides: Partial<ClientConfig<CounterState, CounterAction>> = {},
+  ) {
+    const harness = setup(overrides);
+    await act(async () => {
+      harness.transports[0].open();
+      harness.transports[0].receive(welcome(1));
+    });
+    return harness;
+  }
+
+  test("a connection the host never welcomes is dropped and retried", async () => {
+    const { transports } = setup({ handshakeTimeoutMs: 20 });
+    await act(async () => {
+      transports[0].open();
+      await wait(45);
+    });
+    expect(transports[0].closeCalled).toBe(true);
+    expect(transports.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("a socket stuck connecting is dropped by the handshake timeout too", async () => {
+    const { transports } = setup({ handshakeTimeoutMs: 20 });
+    await act(async () => {
+      await wait(60);
+    });
+    expect(transports[0].closeCalled).toBe(true);
+    expect(transports.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("WELCOME ends the handshake timeout", async () => {
+    const { transports } = await joined({ handshakeTimeoutMs: 20 });
+    await act(async () => {
+      await wait(60);
+    });
+    expect(transports).toHaveLength(1);
+    expect(transports[0].closeCalled).toBe(false);
+  });
+
+  test("on resume, an open connection that stays silent is dropped", async () => {
+    const { result, transports } = await joined({ livenessTimeoutMs: 20 });
+    const pingsBefore = transports[0]
+      .sentTypes()
+      .filter((t) => t === "PING").length;
+
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(transports[0].sentTypes().filter((t) => t === "PING").length).toBe(
+      pingsBefore + 1,
+    );
+
+    await act(async () => {
+      await wait(60);
+    });
+    expect(transports[0].closeCalled).toBe(true);
+    expect(transports).toHaveLength(2);
+    // A transient drop keeps the identity while reconnecting.
+    expect(result.current.playerId).toBe("player-1");
+  });
+
+  test("on resume, an open connection that answers is kept", async () => {
+    const { transports } = await joined({
+      livenessTimeoutMs: 20,
+      timeSync: false,
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    const ping = transports[0].sent.findLast((m) => m.type === "PING");
+    expect(ping).toBeDefined();
+    const { id, timestamp } = ping?.payload as {
+      id: string;
+      timestamp: number;
+    };
+    await act(async () => {
+      transports[0].receive({
+        type: "PONG",
+        payload: { id, origTimestamp: timestamp, serverTime: Date.now() },
+      });
+      await wait(60);
+    });
+    expect(transports).toHaveLength(1);
+    expect(transports[0].closeCalled).toBe(false);
+  });
+
+  test("livenessTimeoutMs: 0 never probes", async () => {
+    const { transports } = await joined({
+      livenessTimeoutMs: 0,
+      timeSync: false,
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await wait(40);
+    });
+    expect(transports[0].sentTypes()).not.toContain("PING");
+    expect(transports).toHaveLength(1);
+  });
+
+  test("JOIN_FAILED is retried on a fresh connection", async () => {
+    const errors: string[] = [];
+    const { transports } = setup({ onError: (e) => errors.push(e.code) });
+    await act(async () => {
+      transports[0].open();
+      transports[0].receive({
+        type: "ERROR",
+        payload: { code: "JOIN_FAILED", message: "Failed" },
+      });
+      await wait(40);
+    });
+    expect(errors).toEqual(["JOIN_FAILED"]);
+    expect(transports[0].closeCalled).toBe(true);
+    expect(transports).toHaveLength(2);
+
+    await act(async () => {
+      transports[1].open();
+    });
+    expect(transports[1].sentTypes()).toContain("JOIN");
+  });
+
+  test("a host that keeps failing the JOIN exhausts the retry budget", async () => {
+    const { result, transports } = setup({ maxRetries: 2 });
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        transports[i].open();
+        transports[i].receive({
+          type: "ERROR",
+          payload: { code: "JOIN_FAILED", message: "Failed" },
+        });
+        await wait(40);
+      });
+    }
+    expect(transports).toHaveLength(3);
+    expect(result.current.status).toBe("disconnected");
+  });
+
+  test("a terminal close clears the player id", async () => {
+    const { result, transports } = await joined();
+    await act(async () => {
+      transports[0].drop(1008, "ROOM_NOT_FOUND");
+    });
+    expect(result.current.playerId).toBeNull();
+  });
+
+  test("a new connectionKey clears the old room's player id", async () => {
+    const { result, transports, rerender } = await joined({
+      connectionKey: "ROOM1",
+    });
+    expect(result.current.playerId).toBe("player-1");
+    await act(async () => {
+      rerender({ connectionKey: "ROOM2" });
+    });
+    expect(result.current.playerId).toBeNull();
+    expect(transports).toHaveLength(2);
+  });
+
+  test("WELCOME seeds the server clock, even with timeSync off", async () => {
+    const { result, transports } = setup({ timeSync: false });
+    await act(async () => {
+      transports[0].open();
+      transports[0].receive({
+        type: "WELCOME",
+        payload: {
+          playerId: "player-1",
+          state: initialState,
+          serverTime: Date.now() + 60_000,
+        },
+      });
+    });
+    const skew = result.current.getServerTime() - Date.now();
+    expect(skew).toBeGreaterThan(59_000);
+    expect(skew).toBeLessThan(61_000);
+  });
+
+  test("a PONG sets the server clock and outranks the WELCOME seed", async () => {
+    const { result, transports } = setup();
+    await act(async () => {
+      transports[0].open();
+    });
+    const ping = transports[0].sent.find((m) => m.type === "PING");
+    const { id, timestamp } = ping?.payload as {
+      id: string;
+      timestamp: number;
+    };
+    await act(async () => {
+      transports[0].receive({
+        type: "PONG",
+        payload: {
+          id,
+          origTimestamp: timestamp,
+          serverTime: Date.now() + 5_000,
+        },
+      });
+      // A late WELCOME timestamp is only a seed: it must not override.
+      transports[0].receive({
+        type: "WELCOME",
+        payload: {
+          playerId: "player-1",
+          state: initialState,
+          serverTime: Date.now() - 99_000,
+        },
+      });
+    });
+    const skew = result.current.getServerTime() - Date.now();
+    expect(skew).toBeGreaterThan(4_900);
+    expect(skew).toBeLessThan(5_100);
+  });
+});
+
+describe("useGameClient reportAssetsLoaded", () => {
+  const assetsLoadedCount = (transport: FakeTransport) =>
+    transport.sentTypes().filter((t) => t === "ASSETS_LOADED").length;
+
+  test("waits for the join, then reports on every later join", async () => {
+    const { result, transports } = setup();
+    await act(async () => {
+      result.current.reportAssetsLoaded();
+      transports[0].open();
+    });
+    expect(assetsLoadedCount(transports[0])).toBe(0);
+
+    await act(async () => {
+      transports[0].receive(welcome(1));
+    });
+    expect(assetsLoadedCount(transports[0])).toBe(1);
+
+    await act(async () => {
+      transports[0].drop(1006);
+      await wait(40);
+    });
+    await act(async () => {
+      transports[1].open();
+      transports[1].receive({
+        type: "RECONNECTED",
+        payload: { playerId: "player-1", state: initialState },
+      });
+    });
+    expect(assetsLoadedCount(transports[1])).toBe(1);
+  });
+
+  test("reports at once when already joined", async () => {
+    const { result, transports } = setup();
+    await act(async () => {
+      transports[0].open();
+      transports[0].receive(welcome(1));
+    });
+    await act(async () => {
+      result.current.reportAssetsLoaded();
+    });
+    expect(transports[0].sent.at(-1)).toEqual({
+      type: "ASSETS_LOADED",
+      payload: true,
+    });
+  });
+});

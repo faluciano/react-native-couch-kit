@@ -38,7 +38,9 @@ Config:
 - `timeSync?`: exchange PING/PONG with the host to power `getServerTime()` and `rtt` (default: `true`). Turn it off if you use neither — on a relay every ping is a billed message.
 - `createTransport?`: custom transport factory, e.g. `createRelayTransport({ url, roomId })` for cross-network play
 - `connectionKey?`: identifies what `createTransport` connects to. Changing it opens a fresh connection with the retry budget reset. With a relay, pass the room code, so a phone that typed a wrong code connects as soon as the right one is entered. To retry the _same_ code, call `reconnect()`.
-- `reconnectOnResume?`: reconnect at once when the page becomes visible again, is restored from the back/forward cache, or the browser comes back online (default: `true`). A phone that slept through its retries otherwise stays disconnected. Final closes and `disconnect()` are not undone.
+- `reconnectOnResume?`: reconnect at once when the page becomes visible again, is restored from the back/forward cache, or the browser comes back online (default: `true`). A phone that slept through its retries otherwise stays disconnected. Final closes and `disconnect()` are not undone. A connection that still _looks_ open on resume is pinged, and dropped and retried if nothing comes back within `livenessTimeoutMs` — mobile browsers often report a socket killed during sleep as open for minutes.
+- `livenessTimeoutMs?`: how long the resume ping above may go unanswered (default: `5000`; `0` disables)
+- `handshakeTimeoutMs?`: how long a connection may take to be welcomed by the host (`WELCOME`/`RECONNECTED`) before it is dropped and retried with the usual backoff (default: `10000`; `0` disables). Covers a socket stuck connecting and a host that never answers the JOIN. A transient `JOIN_FAILED` from the host is retried the same way.
 - `sessionScope?`: keep a separate session secret (and so a separate player identity) per scope. The relay transport scopes the secret to its relay and room automatically, so a secret sent to one room never reaches another.
 - `debug?`: enable console logs
 - `onConnect?`, `onDisconnect?`: lifecycle callbacks
@@ -48,14 +50,15 @@ Returns:
 
 - `status`: `'connecting' | 'connected' | 'disconnected' | 'error'`
 - `state`: current controller state (optimistic + hydrated)
-- `playerId`: stable public identifier derived from the session secret. Persists across page refreshes and reconnections (the same player always gets the same `playerId`).
+- `playerId`: stable public identifier derived from the session secret. Persists across page refreshes and reconnections (the same player always gets the same `playerId`). Kept through a transient drop; reset to `null` by a final close or a new `connectionKey`/`url`, since it means nothing in another room.
 - `sendAction(action)`: optimistic dispatch + send to host. Returns `true` if sent, `false` when there is no open connection (nothing is applied or queued then). The host can still reject a sent action; that arrives through `onError`.
 - `sendActionWithResult(action)`: like `sendAction`, but returns a promise of the host's verdict on this action: `{ ok: true }`, or `{ ok: false, code, message }`. The code is either a refusal (`FORBIDDEN_ACTION` with the game's reason from `authorizeAction`, `ACTION_FAILED`, `RATE_LIMITED`) or `NOT_CONNECTED` / `DISCONNECTED` / `NO_RESULT` when the host never got to answer. It never rejects. Await it to keep a button disabled until the host answers, so a double tap sends one action. Waits at most `actionResultTimeoutMs` (default `5000`).
 - `disconnectReason`: why the last connection ended, when the transport knows (for the relay, a code such as `ROOM_NOT_FOUND` or `HOST_LEFT`); `null` once connected again
 
 Over the relay, only room-level errors end the session (`ROOM_NOT_FOUND`, `RATE_LIMITED`, or any error before the room is joined). An error about a single frame — one that was too large, say — drops that frame and leaves the phone connected; pass `onRelayError` to `createRelayTransport` to hear about it.
 
-- `getServerTime()`: NTP-ish server time based on periodic ping/pong
+- `getServerTime()`: NTP-ish server time. Seeded from the host's `WELCOME` (so it is roughly right at once, even with `timeSync: false`), then taken from the fastest of the last 8 PING/PONG round trips
+- `reportAssetsLoaded()`: tell the host this controller finished preloading (the host's `onPlayerAssetsLoaded` fires). Sticky: sent once joined, and again after every reconnect. See [Asset Preloading](#3-asset-preloading).
 - `rtt`: round-trip time (ms) to the server, updated periodically via PING/PONG
 - `disconnect()`: manually disconnect from the host (prevents automatic reconnection)
 - `reconnect()`: manually reconnect to the host (resets the reconnection attempt counter)
@@ -203,7 +206,13 @@ import { usePreload } from "@couch-kit/client";
 const ASSETS = ["/images/avatar_1.png", "/sounds/buzz.mp3"];
 
 function App() {
-  const { loaded, progress, failedAssets } = usePreload(ASSETS);
+  const client = useGameClient({ reducer, initialState });
+  // reportAssetsLoaded tells the host once every asset has settled — even if
+  // loading finished before the player joined.
+  const { loaded, progress, failedAssets } = usePreload(
+    ASSETS,
+    client.reportAssetsLoaded,
+  );
 
   if (!loaded) {
     return <div>Loading... {Math.round(progress)}%</div>;
@@ -231,4 +240,4 @@ State changes are recorded automatically. Actions are not: call `debugData.logAc
 
 ## Notes / Limitations
 
-- `usePreload()` preloads images via `Image()` and uses `fetch()` for other URLs; it does not currently send the protocol `ASSETS_LOADED` message. Failed assets are available via `failedAssets`.
+- `usePreload()` preloads images via `Image()` and uses `fetch()` for other URLs. Failed assets are available via `failedAssets`, and still count as settled for `onLoaded`.

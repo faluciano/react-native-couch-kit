@@ -62,3 +62,12 @@ That code is `FORBIDDEN_ACTION` from `authorizeAction`, or `ACTION_FAILED` when
 the reducer threw. Actions sent without an `id` behave as before: silence on
 success, `ERROR` on refusal.
 
+
+## Lifecycle callbacks
+
+`onPlayerJoined(playerId, name)`, `onPlayerLeft(playerId)` and
+`onPlayerAssetsLoaded(playerId)` report player events outside of state. The
+last fires when a joined controller sends `ASSETS_LOADED` (after its
+`usePreload` finishes), and again after each reconnect, so treat it as "this
+player is ready" rather than a one-off. Errors thrown by any callback are
+contained and reported through `onError`.

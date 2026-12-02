@@ -480,6 +480,57 @@ describe("GameHostRuntime", () => {
     expect(transport.sent.get("connection-1")?.length).toBe(sentBefore);
   });
 
+  test("reports ASSETS_LOADED through onPlayerAssetsLoaded, each time it arrives", async () => {
+    const loaded: string[] = [];
+    const { runtime, transport } = createRuntime({
+      onPlayerAssetsLoaded: (id) => loaded.push(id),
+    });
+    await joinPlayer(runtime, "connection-1");
+    const welcome = transport.lastSent("connection-1");
+    if (welcome?.type !== MessageTypes.WELCOME) throw new Error("no WELCOME");
+
+    const assetsLoaded = { type: MessageTypes.ASSETS_LOADED, payload: true };
+    await runtime.handleMessage("connection-1", assetsLoaded);
+    await runtime.handleMessage("connection-1", assetsLoaded);
+    expect(loaded).toEqual([
+      welcome.payload.playerId,
+      welcome.payload.playerId,
+    ]);
+    runtime.stop();
+  });
+
+  test("ignores ASSETS_LOADED from a connection that has not joined", async () => {
+    const loaded: string[] = [];
+    const { runtime } = createRuntime({
+      onPlayerAssetsLoaded: (id) => loaded.push(id),
+    });
+    runtime.handleConnection("connection-1");
+    await runtime.handleMessage("connection-1", {
+      type: MessageTypes.ASSETS_LOADED,
+      payload: true,
+    });
+    expect(loaded).toEqual([]);
+  });
+
+  test("contains an onPlayerAssetsLoaded that throws", async () => {
+    const errors: Error[] = [];
+    const { runtime } = createRuntime({
+      onPlayerAssetsLoaded: () => {
+        throw new Error("boom");
+      },
+      onError: (error) => errors.push(error),
+    });
+    await joinPlayer(runtime, "connection-1");
+    await runtime.handleMessage("connection-1", {
+      type: MessageTypes.ASSETS_LOADED,
+      payload: true,
+    });
+    expect(errors.map((e) => e.message)).toEqual([
+      "onPlayerAssetsLoaded callback failed: boom",
+    ]);
+    runtime.stop();
+  });
+
   test("continues JOIN when onPlayerJoined throws", async () => {
     const errors: Error[] = [];
     const { runtime, transport } = createRuntime({

@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYNC_INTERVAL, MAX_SYNC_INTERVAL } from "@couch-kit/core";
-import { calculateTimeSync, nextSyncInterval } from "../src/time-sync";
+import {
+  bestTimeSyncSample,
+  calculateTimeSync,
+  nextSyncInterval,
+} from "../src/time-sync";
 
 describe("Time Synchronization", () => {
   test("calculateTimeSync should determine correct offset", () => {
@@ -80,5 +84,17 @@ describe("sync interval backoff", () => {
 
     const fixed = 3_600_000 / DEFAULT_SYNC_INTERVAL;
     expect(pings).toBeLessThan(fixed / 5);
+  });
+});
+
+describe("bestTimeSyncSample", () => {
+  test("picks the offset measured with the lowest round trip", () => {
+    expect(
+      bestTimeSyncSample([
+        { offset: 120, rtt: 80 },
+        { offset: 100, rtt: 6 },
+        { offset: 140, rtt: 200 },
+      ]),
+    ).toEqual({ offset: 100, rtt: 6 });
   });
 });

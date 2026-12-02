@@ -42,6 +42,14 @@ hosted at whatever URL each game happens to use. The rate/room/player limits are
 `RelayRooms` (see `DEFAULT_LIMITS`); the connection-per-IP cap and origin
 allowlist are read from env in `server.ts`.
 
+Behind a proxy or load balancer (Fly, Railway, App Service, …) every socket
+appears to come from the proxy, so all clients would share one per-IP budget.
+Set `TRUST_PROXY_HEADER` to the header that carries the client's address
+(`Fly-Client-IP`, `X-Forwarded-For` — whose first entry is used, …). Set it only
+when the relay is reachable solely through that proxy: a client that can reach
+the relay directly can put any address in the header. Unset (the default), the
+socket's peer address is used.
+
 Room codes are minted by the relay (six characters from a 32-character
 alphabet, drawn from the CSPRNG) when a display sends `CREATE_ROOM` without one;
 a display may still name its own code, which is then only as unguessable as it
